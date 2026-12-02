@@ -34,7 +34,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     attrs: AttributeSet? = null
 ) : FrameLayout(context, attrs) {
     private val mapView = TextureMapView(context)
-    private val aMap: AMap
+    private val aMap: AMap?
     private val routeLines = mutableListOf<Polyline>()
     /** 高德的 Polyline 不能带自定义数据，路线 id 只能存在外面。 */
     private val routeLineIds = mutableMapOf<Polyline, Int>()
@@ -65,7 +65,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
 
     init {
         mapView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        mapView.onCreate(null as Bundle?)
+        runCatching { mapView.onCreate(null as Bundle?) }
         addView(mapView)
         // 定位按钮要压在地图上，所以先建控件再加进这个 FrameLayout。
         locateButton = LocationLocateButton(context).apply {
@@ -87,62 +87,65 @@ internal class RadarQueryMapView @JvmOverloads constructor(
                 topMargin = dp(12)
             }
         )
-        aMap = mapView.map
-        aMap.showBuildings(true)
-        // 默认是关的：不开的话点小区名、楼名根本不会回调，点了像没反应。
-        aMap.setTouchPoiEnable(true)
-        aMap.uiSettings.apply {
-            isZoomControlsEnabled = false
-            // 上北下南：双指旋转、俯仰都会把地图转歪，开车时看不出东南西北。
-            isRotateGesturesEnabled = false
-            isTiltGesturesEnabled = false
-            setLogoBottomMargin(dp(132))
-        }
-        aMap.setOnMapTouchListener { followMe = false }
-        aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
-            override fun onCameraChange(position: CameraPosition?) {
-                refreshScaleBar()
+        aMap = runCatching { mapView.map }.getOrNull()
+        aMap?.apply {
+            runCatching { showBuildings(true) }
+            // 默认是关的：不开的话点小区名、楼名根本不会回调，点了像没反应。
+            runCatching { setTouchPoiEnable(true) }
+            runCatching {
+                uiSettings.apply {
+                    isZoomControlsEnabled = false
+                    // 上北下南：双指旋转、俯仰都会把地图转歪，开车时看不出东南西北。
+                    isRotateGesturesEnabled = false
+                    isTiltGesturesEnabled = false
+                    setLogoBottomMargin(dp(132))
+                }
             }
+            setOnMapTouchListener { followMe = false }
+            setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
+                override fun onCameraChange(position: CameraPosition?) {
+                    refreshScaleBar()
+                }
 
-            override fun onCameraChangeFinish(position: CameraPosition?) {
+                override fun onCameraChangeFinish(position: CameraPosition?) {
+                    refreshScaleBar()
+                }
+            })
+            setOnMapLoadedListener {
                 refreshScaleBar()
+                if (!followMe || routeLines.isNotEmpty()) return@setOnMapLoadedListener
+                val position = pendingMe ?: return@setOnMapLoadedListener
+                centeredOnMe = false
+                showMyLocation(position)
             }
-        })
-        aMap.setOnMapLoadedListener {
-            refreshScaleBar()
-            if (!followMe || routeLines.isNotEmpty()) return@setOnMapLoadedListener
-            val position = pendingMe ?: return@setOnMapLoadedListener
-            centeredOnMe = false
-            showMyLocation(position)
-        }
-        aMap.setOnPolylineClickListener { line ->
-            val id = routeLineIds[line] ?: return@setOnPolylineClickListener
-            onRouteSelected?.invoke(id)
-        }
-        aMap.setOnMarkerClickListener { marker ->
-            routeMarkers[marker]?.let { id ->
+            setOnPolylineClickListener { line ->
+                val id = routeLineIds[line] ?: return@setOnPolylineClickListener
                 onRouteSelected?.invoke(id)
-                return@setOnMarkerClickListener true
             }
-            val radar = marker.`object` as? VideoTrackRadar ?: return@setOnMarkerClickListener false
-            onRadarClick?.invoke(radar)
-            true
-        }
-        // 长按选点。用长按而不是单击：单击容易误触，而在地图上随手拖一下就选错了起点。
-        aMap.setOnMapLongClickListener { position ->
-            onMapPicked?.invoke(position)
-        }
-        // 点地图上现成的地点（小区、楼、店名）时，高德给的是 POI 而不是普通坐标。
-        // 这是「单击选点」真正该走的路：用户点的往往就是这些名字，
-        // 而且 POI 自带名称，省得再反查一次。
-        aMap.setOnPOIClickListener { poi ->
-            onPoiPicked?.invoke(
-                PickedPoi(
-                    name = poi.name.orEmpty(),
-                    latitude = poi.coordinate.latitude,
-                    longitude = poi.coordinate.longitude
+            setOnMarkerClickListener { marker ->
+                routeMarkers[marker]?.let { id ->
+                    onRouteSelected?.invoke(id)
+                    return@setOnMarkerClickListener true
+                }
+                val radar = marker.`object` as? VideoTrackRadar ?: return@setOnMarkerClickListener false
+                onRadarClick?.invoke(radar)
+                true
+            }
+            // 长按选点。用长按而不是单击：单击容易误触，而在地图上随手拖一下就选错了起点。
+            setOnMapLongClickListener { position ->
+                onMapPicked?.invoke(position)
+            }
+            // 点地图上现成的地点（小区、楼、店名）时，高德给的是 POI 而不是普通坐标。
+            setOnPOIClickListener { poi ->
+                val coord = poi.coordinate ?: return@setOnPOIClickListener
+                onPoiPicked?.invoke(
+                    PickedPoi(
+                        name = poi.name.orEmpty(),
+                        latitude = coord.latitude,
+                        longitude = coord.longitude
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -160,7 +163,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         pickedMarker?.remove()
         pickedMarker = null
         val target = position ?: return
-        pickedMarker = aMap.addMarker(
+        pickedMarker = aMap?.addMarker(
             MarkerOptions()
                 .position(target)
                 .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE))
@@ -176,7 +179,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         pendingMe = position
         val marker = myLocationMarker
         if (marker == null) {
-            val created = aMap.addMarker(
+            val created = aMap?.addMarker(
                 MarkerOptions()
                     .position(position)
                     .icon(locationIcon())
@@ -196,7 +199,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
             centeredOnMe = true
             CameraUpdateFactory.newLatLngZoom(position, 16f)
         }
-        runCatching { aMap.moveCamera(update) }
+        runCatching { aMap?.moveCamera(update) }
         post { refreshScaleBar() }
     }
 
@@ -208,7 +211,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         val me = pendingMe ?: return
         followMe = true
         centeredOnMe = true
-        runCatching { aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(me, 16f), 300, null) }
+        runCatching { aMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(me, 16f), 300, null) }
     }
 
     /**
@@ -244,7 +247,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         val route = selected ?: return
         route.radars.forEach { radar ->
             val icon = radarIcon(radar.speedLimit)
-            val marker = aMap.addMarker(
+            val marker = aMap?.addMarker(
                 MarkerOptions()
                     .position(LatLng(radar.latitude, radar.longitude))
                     .icon(icon.bitmap)
@@ -256,7 +259,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
             radarMarkers += marker
         }
         RoutePlanFormat.clearStretchMarks(route).forEach { mark ->
-            val marker = aMap.addMarker(
+            val marker = aMap?.addMarker(
                 MarkerOptions()
                     .position(LatLng(mark.latitude, mark.longitude))
                     .icon(clearStretchBadgeIcon(mark.label))
@@ -280,7 +283,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
 
     private fun addRoute(route: PlannedRoute, selected: Boolean) {
         if (route.points.size < 2) return
-        val line = aMap.addPolyline(
+        val line = aMap?.addPolyline(
             PolylineOptions()
                 .addAll(route.points)
                 .width(if (selected) dp(7).toFloat() else dp(5).toFloat())
@@ -291,7 +294,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         routeLineIds[line] = route.id
         // 线上再压一个编号，点编号和点线一个效果，细线不好点中时还有个抓手。
         val label = routeLabelPosition(route) ?: return
-        val marker = aMap.addMarker(
+        val marker = aMap?.addMarker(
             MarkerOptions()
                 .position(label)
                 .icon(routeLabelIcon(selected))
@@ -339,7 +342,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     }
 
     private fun addEndpoint(position: LatLng, hue: Float) {
-        val marker = aMap.addMarker(
+        val marker = aMap?.addMarker(
             MarkerOptions()
                 .position(position)
                 .icon(BitmapDescriptorFactory.defaultMarker(hue))
@@ -351,16 +354,19 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     }
 
     private fun fit(points: List<LatLng>, start: LatLng, end: LatLng) {
-        val bounds = LatLngBounds.builder().include(start).include(end)
-        points.forEach { bounds.include(it) }
-        val update = CameraUpdateFactory.newLatLngBoundsRect(
-            bounds.build(),
-            dp(36),
-            dp(36),
-            dp(36),
-            dp(150)
-        )
-        runCatching { aMap.moveCamera(update) }
+        runCatching {
+            val bounds = LatLngBounds.builder().include(start).include(end)
+            points.forEach { bounds.include(it) }
+            val update = CameraUpdateFactory.newLatLngBoundsRect(
+                bounds.build(),
+                dp(36),
+                dp(36),
+                dp(36),
+                dp(150)
+            )
+            aMap?.moveCamera(update)
+        }
+        post { refreshScaleBar() }
     }
 
     private fun clearRoutes() {
@@ -386,7 +392,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     }
 
     private fun refreshScaleBar() {
-        val metersPerPixel = runCatching { aMap.scalePerPixel }.getOrDefault(0f)
+        val metersPerPixel = runCatching { aMap?.scalePerPixel ?: 0f }.getOrDefault(0f)
         scaleBarView.updateScale(metersPerPixel)
     }
 
@@ -475,17 +481,17 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     fun onHostResume() {
         if (hostResumed) return
         hostResumed = true
-        if (isAttachedToWindow) mapView.onResume()
+        if (isAttachedToWindow) runCatching { mapView.onResume() }
     }
 
     fun onHostPause() {
         if (!hostResumed) return
         hostResumed = false
-        if (isAttachedToWindow) mapView.onPause()
+        if (isAttachedToWindow) runCatching { mapView.onPause() }
     }
 
     fun onHostLowMemory() {
-        mapView.onLowMemory()
+        runCatching { mapView.onLowMemory() }
     }
 
     override fun onAttachedToWindow() {
@@ -494,8 +500,8 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        mapView.onPause()
-        mapView.onDestroy()
+        runCatching { mapView.onPause() }
+        runCatching { mapView.onDestroy() }
         super.onDetachedFromWindow()
     }
 

@@ -110,4 +110,22 @@ class BaiduMapWebApiTest {
         assertEquals(30.25, r.points.first().latitude, 1e-6)
         assertEquals(120.175, r.points.last().longitude, 1e-6)
     }
+
+    @Test
+    fun build_signed_url_handles_baidu_suggestion_bias_location_params() {
+        val url = BaiduMapWebApi.buildSignedUrl(
+            path = "/place/v2/suggestion",
+            params = listOf(
+                "query" to "涂鸦",
+                "region" to "全国",
+                "ret_coordtype" to "gcj02ll",
+                "location" to "30.250000,120.150000",
+                "coord_type" to "2"
+            ),
+            ak = "demo_ak"
+        )
+        assertTrue(url.contains("coord_type=2"))
+        assertTrue(url.contains("ret_coordtype=gcj02ll"))
+        assertTrue(url.contains("location=30.250000%2C120.150000"))
+    }
 }

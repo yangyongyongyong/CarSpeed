@@ -57,6 +57,7 @@ object PrivacyConsent {
                     .putBoolean(KEY_AGREED, true)
                     .apply()
                 applyToSdk(activity)
+                MapProviderSettings.applyAmapKey(activity)
                 if (!activity.isFinishing && !activity.isDestroyed) onAgreed()
             }
             .setNegativeButton(R.string.privacy_disagree) { _, _ ->

@@ -4,8 +4,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.amap.api.services.core.AMapException
+import com.amap.api.services.core.LatLonPoint
 import com.amap.api.services.help.Inputtips
 import com.amap.api.services.help.InputtipsQuery
+import com.amap.api.services.core.PoiItemV2
+import com.amap.api.services.poisearch.PoiResultV2
+import com.amap.api.services.poisearch.PoiSearchV2
 import java.util.concurrent.Executors
 
 internal data class PlaceTip(
@@ -16,7 +20,7 @@ internal data class PlaceTip(
     val poiId: String
 )
 
-/** 起点终点的输入提示。坐标统一保持 GCJ-02 地图坐标，支持高德 SDK 与百度 Web API 切换/兜底。 */
+/** 起点终点的输入提示。坐标统一保持 GCJ-02 地图坐标，支持高德 Inputtips/PoiSearch 与百度 Web API 切换/兜底。 */
 internal class PlaceSuggest(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -24,10 +28,6 @@ internal class PlaceSuggest(context: Context) {
     private var requestId = 0
     private var geocodeId = 0
 
-    /**
-     * 把一个坐标反查成地名。地图上长按选点后用它填出名字，
-     * 不然输入框里只有一个「我的位置」——用户看不出自己选的是哪。
-     */
     fun describe(
         latitude: Double,
         longitude: Double,
@@ -38,9 +38,7 @@ internal class PlaceSuggest(context: Context) {
         }
     }
 
-    /** 地图上按坐标选的点：名字 + 详细地址，和搜索出来的地点长得一样。 */
     data class Place(val name: String, val detail: String) {
-        /** 输入框里显示的样子。名字和地址相同时只显示一遍，不然会出现「杭州…杭州…」。 */
         fun label(): String = when {
             name.isBlank() -> detail
             detail.isBlank() || detail == name -> name
@@ -128,11 +126,10 @@ internal class PlaceSuggest(context: Context) {
         fallbackBaidu: Boolean,
         onResult: (Place?) -> Unit
     ) {
+        MapProviderSettings.applyAmapKey(appContext)
         val query = com.amap.api.services.geocoder.RegeocodeQuery(
-            com.amap.api.services.core.LatLonPoint(latitude, longitude),
+            LatLonPoint(latitude, longitude),
             200f,
-            // 第三个参数是坐标系。地图上拿到的点已经是 GCJ-02（高德自带坐标系），
-            // 传 autonavi 表示「别再转换」；留空或传 GPS 会被当成 WGS-84 再转一次，位置偏几百米。
             LAT_LON_TYPE_AUTONAVI
         )
         val search = com.amap.api.services.geocoder.GeocodeSearch(appContext)
@@ -170,7 +167,13 @@ internal class PlaceSuggest(context: Context) {
         }
     }
 
-    fun suggest(keyword: String, onResult: (List<PlaceTip>) -> Unit) {
+    fun suggest(
+        keyword: String,
+        biasLatitude: Double? = null,
+        biasLongitude: Double? = null,
+        onError: ((String) -> Unit)? = null,
+        onResult: (List<PlaceTip>) -> Unit
+    ) {
         val id = ++requestId
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) {
@@ -180,29 +183,37 @@ internal class PlaceSuggest(context: Context) {
         val config = MapProviderSettings.load(appContext)
         val hasBaidu = MapProviderSettings.isValidBaiduKey(config.baiduAk)
         val hasAmap = MapProviderSettings.hasAnyAmapKey(appContext)
+        if (!hasAmap && !hasBaidu) {
+            deliverError(id, "尚未配置高德 Key 或百度 AK，点此前往设置", onError)
+            return
+        }
         when (config.providerMode) {
             MapProviderMode.BAIDU_ONLY -> {
                 if (hasBaidu) {
-                    suggestBaidu(id, trimmed, config, fallbackAmap = false, onResult)
+                    suggestBaidu(id, trimmed, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
                 } else {
-                    deliver(id, emptyList(), onResult)
+                    deliverError(id, "尚未配置百度地图 AK，点此前往设置", onError)
                 }
             }
             MapProviderMode.BAIDU_FIRST -> {
                 if (hasBaidu) {
-                    suggestBaidu(id, trimmed, config, fallbackAmap = hasAmap, onResult)
+                    suggestBaidu(id, trimmed, config, biasLatitude, biasLongitude, fallbackAmap = hasAmap, onError, onResult)
                 } else {
-                    suggestAmap(id, trimmed, config, fallbackBaidu = false, onResult)
+                    suggestAmap(id, trimmed, config, biasLatitude, biasLongitude, fallbackBaidu = false, onError, onResult)
                 }
             }
             MapProviderMode.AMAP_ONLY -> {
-                suggestAmap(id, trimmed, config, fallbackBaidu = false, onResult)
+                if (hasAmap) {
+                    suggestAmap(id, trimmed, config, biasLatitude, biasLongitude, fallbackBaidu = false, onError, onResult)
+                } else {
+                    deliverError(id, "尚未配置高德 Key，点此前往设置", onError)
+                }
             }
             MapProviderMode.AMAP_FIRST -> {
-                if (hasAmap || !hasBaidu) {
-                    suggestAmap(id, trimmed, config, fallbackBaidu = hasBaidu, onResult)
+                if (hasAmap) {
+                    suggestAmap(id, trimmed, config, biasLatitude, biasLongitude, fallbackBaidu = hasBaidu, onError, onResult)
                 } else {
-                    suggestBaidu(id, trimmed, config, fallbackAmap = false, onResult)
+                    suggestBaidu(id, trimmed, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
                 }
             }
         }
@@ -212,26 +223,41 @@ internal class PlaceSuggest(context: Context) {
         id: Int,
         keyword: String,
         config: MapKeyConfig,
+        biasLatitude: Double?,
+        biasLongitude: Double?,
         fallbackAmap: Boolean,
+        onError: ((String) -> Unit)?,
         onResult: (List<PlaceTip>) -> Unit
     ) {
         runCatching {
             networkExecutor.execute {
-                val places = BaiduMapWebApi.suggest(keyword, config.baiduAk, config.baiduSk)
+                val res = BaiduMapWebApi.suggestWithStatus(
+                    keyword = keyword,
+                    ak = config.baiduAk,
+                    sk = config.baiduSk,
+                    biasLatitude = biasLatitude,
+                    biasLongitude = biasLongitude
+                )
                 if (id != requestId) return@execute
-                if (places.isNotEmpty() || !fallbackAmap) {
-                    deliver(id, places, onResult)
-                } else {
+                if (res.tips.isNotEmpty()) {
+                    deliver(id, res.tips, onResult)
+                } else if (fallbackAmap) {
                     mainHandler.post {
-                        if (id == requestId) suggestAmap(id, keyword, config, fallbackBaidu = false, onResult)
+                        if (id == requestId) {
+                            suggestAmap(id, keyword, config, biasLatitude, biasLongitude, fallbackBaidu = false, onError, onResult)
+                        }
                     }
+                } else if (!res.errorMessage.isNullOrBlank()) {
+                    deliverError(id, res.errorMessage, onError)
+                } else {
+                    deliver(id, emptyList(), onResult)
                 }
             }
         }.onFailure {
             if (fallbackAmap) {
-                suggestAmap(id, keyword, config, fallbackBaidu = false, onResult)
+                suggestAmap(id, keyword, config, biasLatitude, biasLongitude, fallbackBaidu = false, onError, onResult)
             } else {
-                deliver(id, emptyList(), onResult)
+                deliverError(id, "百度地址搜索异常", onError)
             }
         }
     }
@@ -240,15 +266,26 @@ internal class PlaceSuggest(context: Context) {
         id: Int,
         keyword: String,
         config: MapKeyConfig,
+        biasLatitude: Double?,
+        biasLongitude: Double?,
         fallbackBaidu: Boolean,
+        onError: ((String) -> Unit)?,
         onResult: (List<PlaceTip>) -> Unit
     ) {
-        val query = InputtipsQuery(keyword, "").apply { cityLimit = false }
+        MapProviderSettings.applyAmapKey(appContext)
+        val query = InputtipsQuery(keyword, "").apply {
+            cityLimit = false
+            if (biasLatitude != null && biasLongitude != null &&
+                biasLatitude.isFinite() && biasLongitude.isFinite()
+            ) {
+                location = LatLonPoint(biasLatitude, biasLongitude)
+            }
+        }
         val search = Inputtips(appContext, query)
         search.setInputtipsListener { tips, code ->
             if (id != requestId) return@setInputtipsListener
-            val places = if (code == AMapException.CODE_AMAP_SUCCESS) {
-                tips.orEmpty().mapNotNull { tip ->
+            if (code == AMapException.CODE_AMAP_SUCCESS) {
+                val places = tips.orEmpty().mapNotNull { tip ->
                     val point = tip.point ?: return@mapNotNull null
                     val name = tip.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     PlaceTip(
@@ -262,18 +299,76 @@ internal class PlaceSuggest(context: Context) {
                         poiId = tip.poiID.orEmpty()
                     )
                 }
+                if (places.isNotEmpty()) {
+                    deliver(id, places, onResult)
+                    return@setInputtipsListener
+                }
+                // 部分关键词（如公司简称/品牌词）Inputtips 仅返回无坐标提示词，改走 PoiSearch 补足真实候选地点。
+                searchAmapPoiFallback(id, keyword, config, fallbackBaidu, onError, onResult)
+            } else if (fallbackBaidu) {
+                suggestBaidu(id, keyword, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
             } else {
-                emptyList()
-            }
-            if (places.isNotEmpty() || !fallbackBaidu) {
-                deliver(id, places, onResult)
-            } else {
-                suggestBaidu(id, keyword, config, fallbackAmap = false, onResult)
+                deliverError(id, formatAmapError(code), onError)
             }
         }
         runCatching { search.requestInputtipsAsyn() }.onFailure {
             if (fallbackBaidu) {
-                suggestBaidu(id, keyword, config, fallbackAmap = false, onResult)
+                suggestBaidu(id, keyword, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
+            } else {
+                deliverError(id, "高德输入提示初始化失败，请检查隐私协议与 Key", onError)
+            }
+        }
+    }
+
+    private fun searchAmapPoiFallback(
+        id: Int,
+        keyword: String,
+        config: MapKeyConfig,
+        fallbackBaidu: Boolean,
+        onError: ((String) -> Unit)?,
+        onResult: (List<PlaceTip>) -> Unit
+    ) {
+        runCatching {
+            val poiQuery = PoiSearchV2.Query(keyword, "", "").apply {
+                pageSize = 6
+                pageNum = 0
+                cityLimit = false
+            }
+            val poiSearch = PoiSearchV2(appContext, poiQuery)
+            poiSearch.setOnPoiSearchListener(object : PoiSearchV2.OnPoiSearchListener {
+                override fun onPoiSearched(result: PoiResultV2?, code: Int) {
+                    if (id != requestId) return
+                    val items = if (code == AMapException.CODE_AMAP_SUCCESS) {
+                        result?.pois.orEmpty().mapNotNull { item ->
+                            val point = item.latLonPoint ?: return@mapNotNull null
+                            val name = item.title?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            PlaceTip(
+                                name = name,
+                                detail = listOfNotNull(item.cityName, item.adName, item.snippet)
+                                    .filter { it.isNotBlank() && it != name }
+                                    .distinct()
+                                    .joinToString(" "),
+                                latitude = point.latitude,
+                                longitude = point.longitude,
+                                poiId = item.poiId.orEmpty()
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    if (items.isNotEmpty() || !fallbackBaidu) {
+                        deliver(id, items, onResult)
+                    } else {
+                        suggestBaidu(id, keyword, config, null, null, fallbackAmap = false, onError, onResult)
+                    }
+                }
+
+                override fun onPoiItemSearched(item: PoiItemV2?, code: Int) = Unit
+            })
+            poiSearch.searchPOIAsyn()
+        }.onFailure {
+            if (fallbackBaidu) {
+                suggestBaidu(id, keyword, config, null, null, fallbackAmap = false, onError, onResult)
             } else {
                 deliver(id, emptyList(), onResult)
             }
@@ -291,11 +386,23 @@ internal class PlaceSuggest(context: Context) {
         else mainHandler.post { if (id == requestId) onResult(places) }
     }
 
+    private fun deliverError(id: Int, message: String, onError: ((String) -> Unit)?) {
+        if (id != requestId || onError == null) return
+        if (Looper.myLooper() == Looper.getMainLooper()) onError(message)
+        else mainHandler.post { if (id == requestId) onError(message) }
+    }
+
+    private fun formatAmapError(code: Int): String = when (code) {
+        1001, 1002 -> "高德 Key 无效($code)，点此前往配置"
+        1008 -> "高德 Key 签名 SHA1/包名不匹配(1008)，点此核对 SHA1"
+        1003, 1004 -> "高德 Key 配额已超限($code)"
+        1804, 1806 -> "网络连接失败($code)，请检查网络"
+        else -> "高德搜索失败(错误码 $code)"
+    }
+
     private companion object {
-        /** 高德坐标系标识：入参已经是 GCJ-02，不用再转换。 */
         const val LAT_LON_TYPE_AUTONAVI = "autonavi"
     }
 
-    /** 高德没门牌号时会返回以 "#" 开头的串，留着只会让输入框看起来像出错。 */
     private fun String.clean(): String = trim().trimStart('#').trim()
 }

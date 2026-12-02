@@ -68,7 +68,15 @@ class RadarQueryActivity : AppCompatActivity() {
 
     private val suggestRunnable = Runnable {
         val keyword = if (editingStart) etStart.text?.toString().orEmpty() else etEnd.text?.toString().orEmpty()
-        placeSuggest.suggest(keyword) { places ->
+        val bias = startPlace
+        placeSuggest.suggest(
+            keyword = keyword,
+            biasLatitude = bias?.latitude,
+            biasLongitude = bias?.longitude,
+            onError = { message ->
+                if (!isDestroyed) showSuggestionHint(message)
+            }
+        ) { places ->
             if (!isDestroyed) showSuggestions(places)
         }
     }
@@ -82,6 +90,8 @@ class RadarQueryActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PrivacyConsent.applyToSdk(this)
+        MapProviderSettings.applyAmapKey(this)
         placeSuggest = PlaceSuggest(this)
         routeQuery = RoutePlanQuery(this)
         setContentView(R.layout.activity_radar_query)
@@ -303,6 +313,7 @@ class RadarQueryActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        MapProviderSettings.applyAmapKey(this)
         queryMap.onHostResume()
         if (resumeLocationUpdates) {
             resumeLocationUpdates = false
@@ -376,7 +387,7 @@ class RadarQueryActivity : AppCompatActivity() {
             suggestionScroll.visibility = android.view.View.GONE
             return
         }
-        places.take(4).forEach { tip ->
+        places.take(6).forEach { tip ->
             val row = TextView(this).apply {
                 text = suggestionLabel(tip)
                 textSize = 14f
@@ -385,6 +396,21 @@ class RadarQueryActivity : AppCompatActivity() {
             }
             suggestionList.addView(row)
         }
+        suggestionScroll.visibility = android.view.View.VISIBLE
+    }
+
+    private fun showSuggestionHint(message: String) {
+        suggestionList.removeAllViews()
+        val row = TextView(this).apply {
+            text = message
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@RadarQueryActivity, R.color.text_danger))
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+            setOnClickListener {
+                startActivity(android.content.Intent(this@RadarQueryActivity, RadarAlertSettingsActivity::class.java))
+            }
+        }
+        suggestionList.addView(row)
         suggestionScroll.visibility = android.view.View.VISIBLE
     }
 
@@ -489,15 +515,22 @@ class RadarQueryActivity : AppCompatActivity() {
     }
 
     private fun placeFrom(location: Location): PlaceTip {
-        val gcj = CoordinateConverter(this)
-            .from(CoordinateConverter.CoordType.GPS)
-            .coord(LatLng(location.latitude, location.longitude))
-            .convert()
+        val gcj = runCatching {
+            CoordinateConverter(this)
+                .from(CoordinateConverter.CoordType.GPS)
+                .coord(LatLng(location.latitude, location.longitude))
+                .convert()
+        }.getOrNull()
+        val (lat, lon) = if (gcj != null && gcj.latitude.isFinite() && gcj.longitude.isFinite()) {
+            gcj.latitude to gcj.longitude
+        } else {
+            CoordTransform.wgs84ToGcj02(location.latitude, location.longitude)
+        }
         return PlaceTip(
             name = getString(R.string.radar_query_my_location_name),
             detail = "",
-            latitude = gcj.latitude,
-            longitude = gcj.longitude,
+            latitude = lat,
+            longitude = lon,
             poiId = ""
         )
     }

@@ -52,25 +52,62 @@ internal object BaiduMapWebApi {
         return "$BASE_URL$path?$query"
     }
 
-    fun suggest(keyword: String, ak: String, sk: String = ""): List<PlaceTip> {
+    data class SuggestResponse(
+        val tips: List<PlaceTip>,
+        val errorMessage: String? = null
+    )
+
+    fun suggest(
+        keyword: String,
+        ak: String,
+        sk: String = "",
+        biasLatitude: Double? = null,
+        biasLongitude: Double? = null
+    ): List<PlaceTip> {
+        return suggestWithStatus(keyword, ak, sk, biasLatitude, biasLongitude).tips
+    }
+
+    fun suggestWithStatus(
+        keyword: String,
+        ak: String,
+        sk: String = "",
+        biasLatitude: Double? = null,
+        biasLongitude: Double? = null
+    ): SuggestResponse {
         val trimmedKey = ak.trim()
         val trimmedQuery = keyword.trim()
-        if (trimmedKey.isEmpty() || trimmedQuery.isEmpty()) return emptyList()
+        if (trimmedKey.isEmpty() || trimmedQuery.isEmpty()) return SuggestResponse(emptyList())
+        val params = mutableListOf(
+            "query" to trimmedQuery,
+            "region" to "全国",
+            "city_limit" to "false",
+            "ret_coordtype" to "gcj02ll",
+            "output" to "json"
+        )
+        if (biasLatitude != null && biasLongitude != null &&
+            biasLatitude.isFinite() && biasLongitude.isFinite()
+        ) {
+            params += "location" to String.format(Locale.US, "%.6f,%.6f", biasLatitude, biasLongitude)
+            params += "coord_type" to "2"
+        }
         val url = buildSignedUrl(
             path = PATH_SUGGESTION,
-            params = listOf(
-                "query" to trimmedQuery,
-                "region" to "全国",
-                "city_limit" to "false",
-                "coord_type" to "gcj02",
-                "ret_coordtype" to "gcj02ll",
-                "output" to "json"
-            ),
+            params = params,
             ak = trimmedKey,
             sk = sk
         )
-        val body = httpGet(url) ?: return emptyList()
-        return parseSuggestionsJson(body)
+        val body = httpGet(url) ?: return SuggestResponse(emptyList(), "百度搜索请求失败，请检查网络")
+        val json = runCatching { JSONObject(body) }.getOrNull()
+            ?: return SuggestResponse(emptyList(), "百度返回数据异常")
+        val status = json.optInt("status", -1)
+        if (status != 0) {
+            val msg = json.optString("message", "").trim()
+            return SuggestResponse(
+                emptyList(),
+                "百度搜索错误($status)${if (msg.isNotEmpty()) "：$msg" else ""}"
+            )
+        }
+        return SuggestResponse(parseSuggestionsJson(body), null)
     }
 
     fun reverseGeocode(
