@@ -5,13 +5,16 @@ import android.os.Handler
 import android.os.Looper
 import com.amap.api.maps.model.LatLng
 import com.amap.api.navi.AMapNavi
+import com.amap.api.navi.AMapNaviIndependentRouteListener
 import com.amap.api.navi.SimpleNaviListener
 import com.amap.api.navi.enums.AimLessMode
 import com.amap.api.navi.enums.PathPlanningStrategy
 import com.amap.api.navi.model.AMapCalcRouteResult
 import com.amap.api.navi.model.AMapNaviPath
-import com.amap.api.navi.model.NaviLatLng
+import com.amap.api.navi.model.AMapNaviPathGroup
+import com.amap.api.navi.model.NaviPath
 import com.amap.api.navi.model.NaviPoi
+import java.util.concurrent.Executors
 
 internal enum class RoutePlanError {
     NO_ROUTE,
@@ -29,15 +32,13 @@ internal data class PlannedRoute(
 )
 
 /**
- * 按起点终点算出多条驾车路线，并带上每条路上的测速雷达。
+ * 按起点终点算出多条驾车路线，并带上每条路上的测速雷达（高德 SDK）或作为百度路线规划兜底/首选。
  * 测速雷达正在巡航时先把巡航让开，算完立刻把巡航开回去，不用用户先去关掉。
- *
- * 车道数不在这里：AMapNaviLink 只有道路等级。AMapLaneInfo.laneCount 只在真实导航临近路口时出现，
- * 不能当成整段高速的车道数。货车路径规划里的 lane_num 是另一套付费接口，这套导航 SDK 没有。
  */
 internal class RoutePlanQuery(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val networkExecutor = Executors.newSingleThreadExecutor()
     private var requestId = 0
     private var navi: AMapNavi? = null
     private var listener: SimpleNaviListener? = null
@@ -55,13 +56,82 @@ internal class RoutePlanQuery(context: Context) {
         val id = ++requestId
         this.onSuccess = onSuccess
         this.onError = onError
+        val config = MapProviderSettings.load(appContext)
+        val hasBaidu = MapProviderSettings.isValidBaiduKey(config.baiduAk)
+        val hasAmap = MapProviderSettings.hasAnyAmapKey(appContext) && PrivacyConsent.isAgreed(appContext)
+        when (config.providerMode) {
+            MapProviderMode.BAIDU_ONLY -> {
+                if (hasBaidu) {
+                    calculateBaidu(id, start, end, config, fallbackAmap = false)
+                } else {
+                    deliverError(id, RoutePlanError.FAILED)
+                }
+            }
+            MapProviderMode.BAIDU_FIRST -> {
+                if (hasBaidu) {
+                    calculateBaidu(id, start, end, config, fallbackAmap = hasAmap)
+                } else {
+                    calculateAmap(id, start, end, config, fallbackBaidu = false)
+                }
+            }
+            MapProviderMode.AMAP_ONLY -> {
+                calculateAmap(id, start, end, config, fallbackBaidu = false)
+            }
+            MapProviderMode.AMAP_FIRST -> {
+                if (hasAmap || !hasBaidu) {
+                    calculateAmap(id, start, end, config, fallbackBaidu = hasBaidu)
+                } else {
+                    calculateBaidu(id, start, end, config, fallbackAmap = false)
+                }
+            }
+        }
+    }
+
+    private fun calculateBaidu(
+        id: Int,
+        start: PlaceTip,
+        end: PlaceTip,
+        config: MapKeyConfig,
+        fallbackAmap: Boolean
+    ) {
+        runCatching {
+            networkExecutor.execute {
+                val routes = BaiduMapWebApi.calculateDrivingRoutes(start, end, config.baiduAk, config.baiduSk)
+                mainHandler.post {
+                    if (id != requestId) return@post
+                    if (routes.isNotEmpty()) {
+                        deliverSuccess(id, routes)
+                    } else if (fallbackAmap) {
+                        calculateAmap(id, start, end, config, fallbackBaidu = false)
+                    } else {
+                        deliverError(id, RoutePlanError.NO_ROUTE)
+                    }
+                }
+            }
+        }.onFailure {
+            if (fallbackAmap) {
+                calculateAmap(id, start, end, config, fallbackBaidu = false)
+            } else {
+                deliverError(id, RoutePlanError.FAILED)
+            }
+        }
+    }
+
+    private fun calculateAmap(
+        id: Int,
+        start: PlaceTip,
+        end: PlaceTip,
+        config: MapKeyConfig,
+        fallbackBaidu: Boolean
+    ) {
         val navi = if (PrivacyConsent.isAgreed(appContext)) {
             runCatching { AMapNavi.getInstance(appContext) }.getOrNull()
         } else {
             null
         }
         if (navi == null) {
-            deliverError(id, RoutePlanError.FAILED)
+            if (fallbackBaidu) calculateBaidu(id, start, end, config, fallbackAmap = false)
+            else deliverError(id, RoutePlanError.FAILED)
             return
         }
         this.navi = navi
@@ -76,11 +146,11 @@ internal class RoutePlanQuery(context: Context) {
             }
 
             override fun onCalculateRouteFailure(errorInfo: Int) {
-                deliverError(id, RoutePlanError.FAILED)
+                onAmapFailure(id, start, end, config, fallbackBaidu)
             }
 
             override fun onCalculateRouteFailure(result: AMapCalcRouteResult?) {
-                deliverError(id, RoutePlanError.FAILED)
+                onAmapFailure(id, start, end, config, fallbackBaidu)
             }
         }
         this.listener = listener
@@ -94,7 +164,7 @@ internal class RoutePlanQuery(context: Context) {
             )
         }.getOrDefault(false)
         if (!started) {
-            deliverError(id, RoutePlanError.FAILED)
+            onAmapFailure(id, start, end, config, fallbackBaidu)
             return
         }
         mainHandler.postDelayed({
@@ -103,10 +173,188 @@ internal class RoutePlanQuery(context: Context) {
             if (routes.isNotEmpty()) {
                 detach()
                 deliverSuccess(id, routes)
+            } else if (fallbackBaidu) {
+                detach()
+                calculateBaidu(id, start, end, config, fallbackAmap = false)
             } else {
                 deliverError(id, RoutePlanError.NO_ROUTE)
             }
         }, TIMEOUT_MS)
+    }
+
+    private fun onAmapFailure(
+        id: Int,
+        start: PlaceTip,
+        end: PlaceTip,
+        config: MapKeyConfig,
+        fallbackBaidu: Boolean
+    ) {
+        if (id != requestId) return
+        if (fallbackBaidu) {
+            detach()
+            calculateBaidu(id, start, end, config, fallbackAmap = false)
+        } else {
+            deliverError(id, RoutePlanError.FAILED)
+        }
+    }
+
+
+    /**
+     * 在不打断主动巡航监听的情况下后台动态重算路线（用于偏离规划路线后的自动重规划）。
+     */
+    fun calculateIndependent(
+        start: PlaceTip,
+        end: PlaceTip,
+        onSuccess: (List<PlannedRoute>) -> Unit,
+        onError: (RoutePlanError) -> Unit
+    ) {
+        cancel()
+        val id = ++requestId
+        this.onSuccess = onSuccess
+        this.onError = onError
+        val config = MapProviderSettings.load(appContext)
+        val hasBaidu = MapProviderSettings.isValidBaiduKey(config.baiduAk)
+        val hasAmap = MapProviderSettings.hasAnyAmapKey(appContext) && PrivacyConsent.isAgreed(appContext)
+        when (config.providerMode) {
+            MapProviderMode.BAIDU_ONLY -> {
+                if (hasBaidu) calculateBaidu(id, start, end, config, fallbackAmap = false)
+                else deliverError(id, RoutePlanError.FAILED)
+            }
+            MapProviderMode.BAIDU_FIRST -> {
+                if (hasBaidu) calculateBaidu(id, start, end, config, fallbackAmap = hasAmap)
+                else calculateAmapIndependent(id, start, end, config, fallbackBaidu = false)
+            }
+            MapProviderMode.AMAP_ONLY -> {
+                calculateAmapIndependent(id, start, end, config, fallbackBaidu = false)
+            }
+            MapProviderMode.AMAP_FIRST -> {
+                if (hasAmap || !hasBaidu) {
+                    calculateAmapIndependent(id, start, end, config, fallbackBaidu = hasBaidu)
+                } else {
+                    calculateBaidu(id, start, end, config, fallbackAmap = false)
+                }
+            }
+        }
+    }
+
+    private fun calculateAmapIndependent(
+        id: Int,
+        start: PlaceTip,
+        end: PlaceTip,
+        config: MapKeyConfig,
+        fallbackBaidu: Boolean
+    ) {
+        val navi = if (PrivacyConsent.isAgreed(appContext)) {
+            runCatching { AMapNavi.getInstance(appContext) }.getOrNull()
+        } else {
+            null
+        }
+        if (navi == null) {
+            if (fallbackBaidu) calculateBaidu(id, start, end, config, fallbackAmap = false)
+            else deliverError(id, RoutePlanError.FAILED)
+            return
+        }
+        this.navi = navi
+        val started = runCatching {
+            navi.independentCalculateRoute(
+                NaviPoi(start.name, LatLng(start.latitude, start.longitude), start.poiId),
+                NaviPoi(end.name, LatLng(end.latitude, end.longitude), end.poiId),
+                null,
+                PathPlanningStrategy.DRIVING_MULTIPLE_ROUTES_DEFAULT,
+                0,
+                object : AMapNaviIndependentRouteListener {
+                    override fun onIndependentCalculateSuccess(group: AMapNaviPathGroup?) {
+                        if (id != requestId) return
+                        val routes = runCatching { readIndependentRoutes(group) }.getOrDefault(emptyList())
+                        runCatching { group?.destroy() }
+                        if (routes.isNotEmpty()) {
+                            mainHandler.removeCallbacksAndMessages(null)
+                            deliverSuccess(id, routes)
+                        } else if (fallbackBaidu) {
+                            mainHandler.removeCallbacksAndMessages(null)
+                            calculateBaidu(id, start, end, config, fallbackAmap = false)
+                        } else {
+                            deliverError(id, RoutePlanError.NO_ROUTE)
+                        }
+                    }
+
+                    override fun onIndependentCalculateFail(result: AMapCalcRouteResult?) {
+                        if (id != requestId) return
+                        mainHandler.removeCallbacksAndMessages(null)
+                        if (fallbackBaidu) {
+                            calculateBaidu(id, start, end, config, fallbackAmap = false)
+                        } else {
+                            deliverError(id, RoutePlanError.FAILED)
+                        }
+                    }
+                }
+            )
+        }.getOrDefault(false)
+        if (!started) {
+            if (fallbackBaidu) calculateBaidu(id, start, end, config, fallbackAmap = false)
+            else deliverError(id, RoutePlanError.FAILED)
+            return
+        }
+        mainHandler.postDelayed({
+            if (id != requestId) return@postDelayed
+            if (fallbackBaidu) calculateBaidu(id, start, end, config, fallbackAmap = false)
+            else deliverError(id, RoutePlanError.NO_ROUTE)
+        }, TIMEOUT_MS)
+    }
+
+    private fun readIndependentRoutes(group: AMapNaviPathGroup?): List<PlannedRoute> {
+        val paths = group?.naviPaths ?: return emptyList()
+        return paths.mapIndexedNotNull { idx, path ->
+            readNaviPath(idx, path)
+        }
+    }
+
+    private fun readNaviPath(id: Int, path: NaviPath?): PlannedRoute? {
+        if (path == null) return null
+        val inner = path.amapNaviPath
+        if (inner != null) {
+            val points = coordinates(inner)
+            if (points.size >= 2) {
+                return PlannedRoute(
+                    id = id,
+                    label = inner.labels.orEmpty(),
+                    durationSeconds = inner.allTime,
+                    distanceMeters = inner.allLength,
+                    tollYuan = inner.tollCost,
+                    points = points,
+                    radars = RoutePlanFormat.radars(cameras(inner))
+                )
+            }
+        }
+        val direct = path.coordList.orEmpty().map { LatLng(it.latitude, it.longitude) }
+        val points = if (direct.size >= 2) {
+            direct
+        } else {
+            path.steps.orEmpty().flatMap { step ->
+                step.coords.orEmpty().map { LatLng(it.latitude, it.longitude) }
+            }
+        }
+        if (points.size < 2) return null
+        val cams = path.cameras.orEmpty().map { camera ->
+            val speed = camera.cameraSpeed.takeIf { it > 0 }
+                ?: camera.speed?.firstOrNull { it > 0 }
+                ?: 0
+            RouteCameraSnapshot(
+                type = camera.cameraType,
+                speedKmh = speed,
+                latitude = camera.y,
+                longitude = camera.x
+            )
+        }
+        return PlannedRoute(
+            id = id,
+            label = "",
+            durationSeconds = path.allTime,
+            distanceMeters = path.allLength,
+            tollYuan = path.tollCost,
+            points = points,
+            radars = RoutePlanFormat.radars(cams)
+        )
     }
 
     fun cancel() {
@@ -210,8 +458,9 @@ internal class RoutePlanQuery(context: Context) {
         if (!RadarAlertController.currentState().active) return
         val activeNavi = navi ?: return
         runCatching {
+            activeNavi.setCameraInfoUpdateEnabled(true)
             activeNavi.startGPS(1_000L)
-            activeNavi.startAimlessMode(AimLessMode.CAMERA_DETECTED)
+            activeNavi.startAimlessMode(AimLessMode.CAMERA_AND_SPECIALROAD_DETECTED)
         }
     }
 

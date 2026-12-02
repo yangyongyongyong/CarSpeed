@@ -269,6 +269,7 @@ class CameraRecordActivity : AppCompatActivity() {
         maybeAutoStartFromIntent()
         AutoTriggerController.sync(this)
         refreshVoiceRecognition()
+        AppUpdateManager.maybeAutoCheck(this)
     }
 
     override fun onPause() {

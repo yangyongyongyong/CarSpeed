@@ -1,7 +1,10 @@
 package com.thomas.carspeed
 
 import org.junit.Assert.assertEquals
+import com.amap.api.maps.model.LatLng
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RoutePlanFormatTest {
@@ -65,5 +68,64 @@ class RoutePlanFormatTest {
         assertEquals("1分钟以内", RoutePlanFormat.duration(20))
         assertEquals("2小时", RoutePlanFormat.duration(2 * 3600))
         assertEquals("120公里", RoutePlanFormat.distance(120_400))
+    }
+
+    @Test
+    fun clear_stretch_marks_follow_planned_route_distances_above_3km_at_start_and_radars() {
+        // 整条规划路线正北延伸约 11.1 公里（0.10 度）
+        val routePoints = listOf(
+            LatLng(30.0000, 120.0000),
+            LatLng(30.0500, 120.0000),
+            LatLng(30.1000, 120.0000)
+        )
+        // 雷达1在 4.44km（0.04度），雷达2在 6.67km（0.06度），雷达2到终点 4.44km
+        val radar1 = VideoTrackRadar(0L, 0L, 30.0400, 120.0000, 4, 80, "")
+        val radar2 = VideoTrackRadar(0L, 0L, 30.0600, 120.0000, 4, 100, "")
+        val route = PlannedRoute(
+            id = 0,
+            label = "主线",
+            durationSeconds = 600,
+            distanceMeters = 11_120,
+            tollYuan = 0,
+            points = routePoints,
+            radars = listOf(radar1, radar2)
+        )
+        val marks = RoutePlanFormat.clearStretchMarks(route)
+        // 起点->雷达1 (~4.4km > 3km), 雷达1->雷达2 (~2.2km <= 3km 不显示), 雷达2->终点 (~4.4km > 3km)
+        assertEquals(2, marks.size)
+        assertTrue(marks[0].atStart)
+        assertEquals(30.0000, marks[0].latitude, 1e-6)
+        assertTrue(marks[0].label.startsWith("最近4.") && marks[0].label.endsWith("km无测速"))
+        assertFalse(marks[1].atStart)
+        assertEquals(30.0600, marks[1].latitude, 1e-6)
+        assertTrue(marks[1].label.startsWith("最近4.") && marks[1].label.endsWith("km无测速"))
+    }
+
+    @Test
+    fun clear_stretch_marks_require_strictly_more_than_3km() {
+        // 2.22km 短路线不显示
+        val shortRoute = PlannedRoute(
+            id = 0,
+            label = "短线",
+            durationSeconds = 180,
+            distanceMeters = 2220,
+            tollYuan = 0,
+            points = listOf(LatLng(30.0000, 120.0000), LatLng(30.0200, 120.0000)),
+            radars = emptyList()
+        )
+        assertTrue(RoutePlanFormat.clearStretchMarks(shortRoute).isEmpty())
+    }
+
+    @Test
+    fun scale_bar_selects_readable_metric_steps() {
+        val city = RoutePlanFormat.chooseScaleBar(metersPerPixel = 5f, maxWidthPx = 220, minWidthPx = 40)
+        assertNotNull(city)
+        assertEquals("1 km", city?.label)
+        assertEquals(200, city?.widthPx)
+
+        val street = RoutePlanFormat.chooseScaleBar(metersPerPixel = 2f, maxWidthPx = 120, minWidthPx = 30)
+        assertNotNull(street)
+        assertEquals("200 m", street?.label)
+        assertEquals(100, street?.widthPx)
     }
 }

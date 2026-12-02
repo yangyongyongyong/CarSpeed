@@ -180,4 +180,55 @@ class RadarClearStretchTest {
         // 还没到 100 米以内时继续按真实距离收敛，而不是沿用原来的 3.2 公里。
         assertFalse(RadarClearStretch.shouldStop(active, 300, nowMs = 62_000L))
     }
+
+    @Test
+    fun one_second_ticks_at_city_and_highway_speed_never_lose_distance_between_announcements() {
+        val span = RadarClearStretch.initialSpanMeters(nextRadarMeters = 8000, settings = config)
+        assertEquals(8000, span)
+
+        var session: RadarClearStretch.Session? = RadarClearStretch.Session(
+            startedAtMs = 0L,
+            spanMeters = span,
+            lastSpokenAtMs = 0L,
+            lastSpokenMeters = span,
+            remainingMetersExact = span.toDouble()
+        )
+        val spoken = mutableListOf<String>()
+        // 以 60 km/h (16.67 m/s) 连续走 12 秒，每秒 tick 一次（原 bug 在 1s*16.7m < 50m 时会彻底卡死）。
+        for (sec in 1..12) {
+            val res = RadarClearStretch.advance(
+                session = session!!,
+                speedKmh = 60f,
+                elapsedMs = 1_000L,
+                nextCameraMeters = 8000 - sec * 17,
+                nowMs = sec * 1_000L,
+                settings = config
+            )
+            session = res.session
+            if (res.speakText != null) spoken += res.speakText!!
+        }
+        // 第 1 秒、第 6 秒、第 11 秒各播报一次，且数值真实递减
+        assertEquals(listOf("8公里内无测速", "7.9公里内无测速", "7.8公里内无测速"), spoken)
+    }
+
+    @Test
+    fun advance_stops_when_live_camera_comes_within_stop_threshold() {
+        val session = RadarClearStretch.Session(
+            startedAtMs = 0L,
+            spanMeters = 5000,
+            lastSpokenAtMs = 1_000L,
+            lastSpokenMeters = 5000,
+            remainingMetersExact = 4800.0
+        )
+        val res = RadarClearStretch.advance(
+            session = session,
+            speedKmh = 72f,
+            elapsedMs = 1_000L,
+            nextCameraMeters = 80,
+            nowMs = 6_000L,
+            settings = config
+        )
+        assertNull(res.session)
+        assertNull(res.speakText)
+    }
 }

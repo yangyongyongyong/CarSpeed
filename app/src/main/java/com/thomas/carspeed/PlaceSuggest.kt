@@ -6,6 +6,7 @@ import android.os.Looper
 import com.amap.api.services.core.AMapException
 import com.amap.api.services.help.Inputtips
 import com.amap.api.services.help.InputtipsQuery
+import java.util.concurrent.Executors
 
 internal data class PlaceTip(
     val name: String,
@@ -15,10 +16,11 @@ internal data class PlaceTip(
     val poiId: String
 )
 
-/** 起点终点的输入提示。坐标已经是地图坐标。 */
+/** 起点终点的输入提示。坐标统一保持 GCJ-02 地图坐标，支持高德 SDK 与百度 Web API 切换/兜底。 */
 internal class PlaceSuggest(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val networkExecutor = Executors.newSingleThreadExecutor()
     private var requestId = 0
     private var geocodeId = 0
 
@@ -46,19 +48,86 @@ internal class PlaceSuggest(context: Context) {
         }
     }
 
-    /**
-     * 把一个坐标反查成「名字 + 地址」。
-     *
-     * 之前这里只回一个 formatAddress 字符串，而它经常以 "#" 开头（高德对没门牌号的点
-     * 就是这样返回的），输入框里就只剩一个 "#"，也认不出是哪栋楼。
-     * 有 POI（小区、楼、店）时优先用它的名字，名字和街道地址都不为空才都有。
-     */
     fun describePlace(
         latitude: Double,
         longitude: Double,
         onResult: (Place?) -> Unit
     ) {
         val id = ++geocodeId
+        val config = MapProviderSettings.load(appContext)
+        val hasBaidu = MapProviderSettings.isValidBaiduKey(config.baiduAk)
+        val hasAmap = MapProviderSettings.hasAnyAmapKey(appContext)
+        when (config.providerMode) {
+            MapProviderMode.BAIDU_ONLY -> {
+                if (hasBaidu) {
+                    describePlaceBaidu(id, latitude, longitude, config, fallbackAmap = false, onResult)
+                } else {
+                    mainHandler.post { if (id == geocodeId) onResult(null) }
+                }
+            }
+            MapProviderMode.BAIDU_FIRST -> {
+                if (hasBaidu) {
+                    describePlaceBaidu(id, latitude, longitude, config, fallbackAmap = hasAmap, onResult)
+                } else {
+                    describePlaceAmap(id, latitude, longitude, config, fallbackBaidu = false, onResult)
+                }
+            }
+            MapProviderMode.AMAP_ONLY -> {
+                describePlaceAmap(id, latitude, longitude, config, fallbackBaidu = false, onResult)
+            }
+            MapProviderMode.AMAP_FIRST -> {
+                if (hasAmap || !hasBaidu) {
+                    describePlaceAmap(id, latitude, longitude, config, fallbackBaidu = hasBaidu, onResult)
+                } else {
+                    describePlaceBaidu(id, latitude, longitude, config, fallbackAmap = false, onResult)
+                }
+            }
+        }
+    }
+
+    private fun describePlaceBaidu(
+        id: Int,
+        latitude: Double,
+        longitude: Double,
+        config: MapKeyConfig,
+        fallbackAmap: Boolean,
+        onResult: (Place?) -> Unit
+    ) {
+        runCatching {
+            networkExecutor.execute {
+                val place = BaiduMapWebApi.reverseGeocode(
+                    latitude = latitude,
+                    longitude = longitude,
+                    ak = config.baiduAk,
+                    sk = config.baiduSk,
+                    coordType = "gcj02ll"
+                )
+                mainHandler.post {
+                    if (id != geocodeId) return@post
+                    if (place != null || !fallbackAmap) {
+                        onResult(place)
+                    } else {
+                        describePlaceAmap(id, latitude, longitude, config, fallbackBaidu = false, onResult)
+                    }
+                }
+            }
+        }.onFailure {
+            if (fallbackAmap) {
+                describePlaceAmap(id, latitude, longitude, config, fallbackBaidu = false, onResult)
+            } else {
+                mainHandler.post { if (id == geocodeId) onResult(null) }
+            }
+        }
+    }
+
+    private fun describePlaceAmap(
+        id: Int,
+        latitude: Double,
+        longitude: Double,
+        config: MapKeyConfig,
+        fallbackBaidu: Boolean,
+        onResult: (Place?) -> Unit
+    ) {
         val query = com.amap.api.services.geocoder.RegeocodeQuery(
             com.amap.api.services.core.LatLonPoint(latitude, longitude),
             200f,
@@ -71,18 +140,19 @@ internal class PlaceSuggest(context: Context) {
             object : com.amap.api.services.geocoder.GeocodeSearch.OnGeocodeSearchListener {
                 override fun onRegeocodeSearched(result: com.amap.api.services.geocoder.RegeocodeResult?, code: Int) {
                     if (id != geocodeId) return
-                    val address = result?.regeocodeAddress ?: run {
-                        mainHandler.post { onResult(null) }
-                        return
-                    }
-                    val poiName = address.pois?.firstOrNull()?.title.orEmpty().clean()
-                    val streetAddress = address.formatAddress.clean()
+                    val address = result?.regeocodeAddress
+                    val poiName = address?.pois?.firstOrNull()?.title.orEmpty().clean()
+                    val streetAddress = address?.formatAddress.orEmpty().clean()
                     val place = when {
                         poiName.isBlank() && streetAddress.isBlank() -> null
                         poiName.isBlank() -> Place(name = streetAddress, detail = "")
                         else -> Place(name = poiName, detail = streetAddress)
                     }
-                    mainHandler.post { onResult(place) }
+                    if (place != null || !fallbackBaidu) {
+                        mainHandler.post { if (id == geocodeId) onResult(place) }
+                    } else {
+                        describePlaceBaidu(id, latitude, longitude, config, fallbackAmap = false, onResult)
+                    }
                 }
 
                 override fun onGeocodeSearched(
@@ -91,7 +161,13 @@ internal class PlaceSuggest(context: Context) {
                 ) = Unit
             }
         )
-        runCatching { search.getFromLocationAsyn(query) }
+        runCatching { search.getFromLocationAsyn(query) }.onFailure {
+            if (fallbackBaidu) {
+                describePlaceBaidu(id, latitude, longitude, config, fallbackAmap = false, onResult)
+            } else {
+                mainHandler.post { if (id == geocodeId) onResult(null) }
+            }
+        }
     }
 
     fun suggest(keyword: String, onResult: (List<PlaceTip>) -> Unit) {
@@ -101,7 +177,73 @@ internal class PlaceSuggest(context: Context) {
             deliver(id, emptyList(), onResult)
             return
         }
-        val query = InputtipsQuery(trimmed, "").apply { cityLimit = false }
+        val config = MapProviderSettings.load(appContext)
+        val hasBaidu = MapProviderSettings.isValidBaiduKey(config.baiduAk)
+        val hasAmap = MapProviderSettings.hasAnyAmapKey(appContext)
+        when (config.providerMode) {
+            MapProviderMode.BAIDU_ONLY -> {
+                if (hasBaidu) {
+                    suggestBaidu(id, trimmed, config, fallbackAmap = false, onResult)
+                } else {
+                    deliver(id, emptyList(), onResult)
+                }
+            }
+            MapProviderMode.BAIDU_FIRST -> {
+                if (hasBaidu) {
+                    suggestBaidu(id, trimmed, config, fallbackAmap = hasAmap, onResult)
+                } else {
+                    suggestAmap(id, trimmed, config, fallbackBaidu = false, onResult)
+                }
+            }
+            MapProviderMode.AMAP_ONLY -> {
+                suggestAmap(id, trimmed, config, fallbackBaidu = false, onResult)
+            }
+            MapProviderMode.AMAP_FIRST -> {
+                if (hasAmap || !hasBaidu) {
+                    suggestAmap(id, trimmed, config, fallbackBaidu = hasBaidu, onResult)
+                } else {
+                    suggestBaidu(id, trimmed, config, fallbackAmap = false, onResult)
+                }
+            }
+        }
+    }
+
+    private fun suggestBaidu(
+        id: Int,
+        keyword: String,
+        config: MapKeyConfig,
+        fallbackAmap: Boolean,
+        onResult: (List<PlaceTip>) -> Unit
+    ) {
+        runCatching {
+            networkExecutor.execute {
+                val places = BaiduMapWebApi.suggest(keyword, config.baiduAk, config.baiduSk)
+                if (id != requestId) return@execute
+                if (places.isNotEmpty() || !fallbackAmap) {
+                    deliver(id, places, onResult)
+                } else {
+                    mainHandler.post {
+                        if (id == requestId) suggestAmap(id, keyword, config, fallbackBaidu = false, onResult)
+                    }
+                }
+            }
+        }.onFailure {
+            if (fallbackAmap) {
+                suggestAmap(id, keyword, config, fallbackBaidu = false, onResult)
+            } else {
+                deliver(id, emptyList(), onResult)
+            }
+        }
+    }
+
+    private fun suggestAmap(
+        id: Int,
+        keyword: String,
+        config: MapKeyConfig,
+        fallbackBaidu: Boolean,
+        onResult: (List<PlaceTip>) -> Unit
+    ) {
+        val query = InputtipsQuery(keyword, "").apply { cityLimit = false }
         val search = Inputtips(appContext, query)
         search.setInputtipsListener { tips, code ->
             if (id != requestId) return@setInputtipsListener
@@ -123,9 +265,19 @@ internal class PlaceSuggest(context: Context) {
             } else {
                 emptyList()
             }
-            deliver(id, places, onResult)
+            if (places.isNotEmpty() || !fallbackBaidu) {
+                deliver(id, places, onResult)
+            } else {
+                suggestBaidu(id, keyword, config, fallbackAmap = false, onResult)
+            }
         }
-        search.requestInputtipsAsyn()
+        runCatching { search.requestInputtipsAsyn() }.onFailure {
+            if (fallbackBaidu) {
+                suggestBaidu(id, keyword, config, fallbackAmap = false, onResult)
+            } else {
+                deliver(id, emptyList(), onResult)
+            }
+        }
     }
 
     fun cancel() {

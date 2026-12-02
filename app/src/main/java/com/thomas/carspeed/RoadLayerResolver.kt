@@ -324,8 +324,12 @@ internal object RoadLayerAlertGate {
     const val ELEVATED_NONE = 0
     const val ELEVATED_ON = 1
     const val ELEVATED_UNDER = 2
+    const val PARALLEL_NONE = 0
+    const val PARALLEL_MAIN = 1
+    const val PARALLEL_SIDE = 2
+    const val SWITCH_TYPE_PARALLEL = 1
     const val SWITCH_TYPE_ELEVATED = 2
-    const val SWITCH_WAIT_MS = 8_000L
+    const val SWITCH_WAIT_MS = 2_000L
     const val SWITCH_COOLDOWN_MS = 20_000L
 
     fun needsSwitch(alertElevated: Boolean, elevatedFlag: Int): Boolean {
@@ -334,6 +338,11 @@ internal object RoadLayerAlertGate {
             ELEVATED_UNDER -> alertElevated
             else -> false
         }
+    }
+
+    /** 没有高架标时，若高德把车匹配到了辅路而默认按顶层/主路处理，触发一次主辅路切回主路。 */
+    fun needsParallelSwitch(alertElevated: Boolean, parallelFlag: Int, elevatedFlag: Int): Boolean {
+        return alertElevated && elevatedFlag == ELEVATED_NONE && parallelFlag == PARALLEL_SIDE
     }
 
     fun mode(

@@ -80,4 +80,14 @@ class RadarEtaSpeedTest {
             0.5f
         )
     }
+
+    @Test
+    fun cruise_speed_with_gps_reference_disambiguates_kmh_and_mps_below_50() {
+        // SDK 直接给 40 km/h 时，不应误乘 3.6 变成 144 km/h
+        assertEquals(40f, RadarAlertPlanner.cruiseSpeedKmh(rawSpeed = 40f, gpsSpeedKmh = 41f), 0.1f)
+        // SDK 给 11.1 m/s 时，按 GPS 40 km/h 参照换算成 40 km/h
+        assertEquals(39.96f, RadarAlertPlanner.cruiseSpeedKmh(rawSpeed = 11.1f, gpsSpeedKmh = 40f), 0.2f)
+        // 50 km/h 临界点不发生 3.6 倍跳变
+        assertEquals(50f, RadarAlertPlanner.cruiseSpeedKmh(rawSpeed = 50f, gpsSpeedKmh = 50f), 0.1f)
+    }
 }

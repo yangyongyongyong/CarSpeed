@@ -126,18 +126,45 @@ internal object RouteProgress {
      * @param travelled 车在当前路线上已经走了多少米
      * @param routePoints 路线折线，用来把雷达投影成里程
      */
+    data class RouteRadarAhead(
+        val radar: VideoTrackRadar,
+        val aheadMeters: Int
+    )
+
     fun radarsAhead(
         radars: List<VideoTrackRadar>,
         routePoints: List<Fix>,
         travelled: Double
     ): List<VideoTrackRadar> {
-        if (routePoints.size < 2) return radars
+        return radarsAheadWithDistance(radars, routePoints, travelled).map { it.radar }
+    }
+
+    fun radarsAheadWithDistance(
+        radars: List<VideoTrackRadar>,
+        routePoints: List<Fix>,
+        travelled: Double
+    ): List<RouteRadarAhead> {
+        if (routePoints.size < 2) {
+            return radars.map { RouteRadarAhead(it, 0) }
+        }
         return radars.mapNotNull { radar ->
             val hit = project(routePoints, Fix(radar.latitude, radar.longitude)) ?: return@mapNotNull null
             if (hit.deviationMeters > MAX_RADAR_OFFSET_METERS) return@mapNotNull null
             val ahead = hit.travelledMeters - travelled
-            if (ahead < -BEHIND_TOLERANCE_METERS) null else radar to ahead
-        }.sortedBy { it.second }.map { it.first }
+            if (ahead < -BEHIND_TOLERANCE_METERS) null
+            else RouteRadarAhead(radar, ahead.coerceAtLeast(0.0).toInt())
+        }.sortedBy { it.aheadMeters }
+    }
+
+    fun isPointNearRouteAhead(
+        routePoints: List<Fix>,
+        point: Fix,
+        travelled: Double,
+        maxDeviationMeters: Double = MAX_MATCH_METERS
+    ): Boolean {
+        val hit = project(routePoints, point) ?: return false
+        return hit.deviationMeters <= maxDeviationMeters &&
+            hit.travelledMeters >= travelled - BEHIND_TOLERANCE_METERS
     }
 
     /**

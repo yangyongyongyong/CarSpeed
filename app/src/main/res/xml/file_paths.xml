@@ -3,6 +3,9 @@
     <cache-path
         name="gpx"
         path="gpx/" />
+    <cache-path
+        name="updates"
+        path="updates/" />
     <external-files-path
         name="photos"
         path="Pictures/CarSpeed/" />

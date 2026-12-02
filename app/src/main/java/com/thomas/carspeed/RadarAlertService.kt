@@ -76,11 +76,21 @@ class RadarAlertService : Service(), LocationListener {
             location.accuracy.takeIf { location.hasAccuracy() },
             location.bearing.takeIf { location.hasBearing() }
         )
-        if (!location.hasSpeed()) return
-        val speedKmh = SpeedRules.toKmhClamped(location.speed)
-        RadarAlertController.updateSpeed(speedKmh)
-        RadarAlertController.checkDataAvailability(networkAvailable)
-        RoadLayerEngine.onSpeed(now, speedKmh)
+        val speedKmh = if (location.hasSpeed()) SpeedRules.toKmhClamped(location.speed) else 0f
+        if (location.hasSpeed()) {
+            RadarAlertController.updateSpeed(speedKmh)
+            RoadLayerEngine.onSpeed(now, speedKmh)
+        }
+        RadarAlertController.updateVehicleLocation(
+            latitudeWgs84 = location.latitude,
+            longitudeWgs84 = location.longitude,
+            bearingDegrees = if (location.hasBearing()) location.bearing else Float.NaN,
+            speedKmh = speedKmh,
+            accuracyMeters = if (location.hasAccuracy()) location.accuracy else null
+        )
+        if (location.hasSpeed()) {
+            RadarAlertController.checkDataAvailability(networkAvailable)
+        }
     }
 
     private fun startIfEnabled(): Boolean {
@@ -236,8 +246,14 @@ class RadarAlertService : Service(), LocationListener {
     }
 
     private fun roadNotificationText(): String {
-        if (!attitudeSensorsAvailable) return getString(R.string.radar_road_layer_no_gyro)
         val state = RadarAlertController.currentState()
+        if (state.active && state.plannedRouteActive) {
+            return getString(
+                R.string.radar_road_layer_planned_route,
+                state.plannedRouteLabel ?: getString(R.string.radar_planned_route_default_name)
+            )
+        }
+        if (!attitudeSensorsAvailable) return getString(R.string.radar_road_layer_no_gyro)
         if (state.active && state.alertRoadInTunnel && !state.roadLayerUsingDefault) {
             return getString(R.string.radar_road_layer_tunnel)
         }

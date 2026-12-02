@@ -219,9 +219,20 @@ internal object RadarAlertPlanner {
     }
 
     /**
-     * 巡航定位速度的读取入口。传进来的可能是原始 m/s，这里统一换算。
+     * 巡航定位速度的读取入口。
+     * 不同设备/高德 SDK 版本下 `AMapNaviLocation.getSpeed()` 可能是 km/h 或 m/s。
+     * 有系统 GPS 速度（已知恒为 km/h）作参照时，直接比对 `rawSpeed` 与 `rawSpeed * 3.6`，
+     * 消除 50 以下车速被误乘 3.6 导致 ETA 失真 3.6 倍的问题。
      */
-    fun cruiseSpeedKmh(rawSpeed: Float): Float = normaliseSpeedKmh(rawSpeed)
+    fun cruiseSpeedKmh(rawSpeed: Float, gpsSpeedKmh: Float? = null): Float {
+        if (rawSpeed <= 0f || !rawSpeed.isFinite()) return 0f
+        if (gpsSpeedKmh != null && gpsSpeedKmh.isFinite() && gpsSpeedKmh >= MIN_SPEED_FOR_ETA_KMH) {
+            val asKmhDiff = kotlin.math.abs(rawSpeed - gpsSpeedKmh)
+            val asMpsDiff = kotlin.math.abs(rawSpeed * MS_TO_KMH - gpsSpeedKmh)
+            return if (asKmhDiff <= asMpsDiff) rawSpeed else rawSpeed * MS_TO_KMH
+        }
+        return normaliseSpeedKmh(rawSpeed)
+    }
 
     /**
      * 剩余距离来自高德绑路。到达时间优先用同一次巡航定位的车速，
@@ -361,6 +372,72 @@ internal object RadarAlertPlanner {
 
     private fun isInPassZone(distanceMeters: Int, speedKmh: Float): Boolean {
         return distanceMeters <= passZoneMeters(speedKmh)
+    }
+
+
+    private const val MERGE_MATCH_DISTANCE_METERS = 80
+    private const val MERGE_CLOSE_DISTANCE_METERS = 150
+
+    /**
+     * 规划导航模式与自由巡航模式的雷达候选合并规则：
+     * - 未启用规划路线：直接使用巡航回调摄像头；
+     * - 已启用规划路线且贴合路线：以当前匹配路线上的雷达为主（天然按实际规划路径而非默认顶层处理），
+     *   用同位置巡航点补充限速/近距精度，丢弃偏离路线（另一层重叠路或辅路）的巡航杂音；
+     * - 暂时偏离所有候选路线等待动态重算时：兜底使用实时巡航摄像头避免漏报。
+     */
+    fun mergeRouteAndCruiseCameras(
+        routeCameras: List<RadarCameraSnapshot>,
+        cruiseCameras: List<RadarCameraSnapshot>,
+        plannedRouteActive: Boolean,
+        isMatchedOnRoute: Boolean,
+        isCameraNearRoute: (RadarCameraSnapshot) -> Boolean
+    ): List<RadarCameraSnapshot> {
+        if (!plannedRouteActive || !isMatchedOnRoute) {
+            return cruiseCameras
+        }
+        if (routeCameras.isEmpty() && cruiseCameras.isEmpty()) return emptyList()
+
+        val usedCruiseKeys = mutableSetOf<String>()
+        val merged = routeCameras.map { routeCam ->
+            val matchedCruise = cruiseCameras.firstOrNull { cruise ->
+                cruise.key !in usedCruiseKeys && camerasReferToSameSpot(routeCam, cruise)
+            }
+            if (matchedCruise != null) {
+                usedCruiseKeys += matchedCruise.key
+                val updatedLimit = routeCam.speedLimit ?: matchedCruise.speedLimit
+                val updatedDistance = if (matchedCruise.distanceMeters in 1..MERGE_CLOSE_DISTANCE_METERS) {
+                    minOf(routeCam.distanceMeters, matchedCruise.distanceMeters)
+                } else {
+                    routeCam.distanceMeters
+                }
+                routeCam.copy(
+                    speedLimit = updatedLimit,
+                    distanceMeters = updatedDistance
+                )
+            } else {
+                routeCam
+            }
+        }.toMutableList()
+
+        cruiseCameras.forEach { cruise ->
+            if (cruise.key in usedCruiseKeys) return@forEach
+            if (isCameraNearRoute(cruise)) {
+                merged += cruise
+            }
+        }
+        return merged.filter { it.distanceMeters > 0 }
+    }
+
+    private fun camerasReferToSameSpot(a: RadarCameraSnapshot, b: RadarCameraSnapshot): Boolean {
+        if (a.key == b.key) return true
+        val sameGeo = RadarBroadcastFix.isPosition(a.latitude, a.longitude) &&
+            RadarBroadcastFix.isPosition(b.latitude, b.longitude) &&
+            (RadarAlertLog.distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+                ?: Int.MAX_VALUE) <= MERGE_MATCH_DISTANCE_METERS
+        if (sameGeo) return true
+        val limitsCompatible = a.speedLimit == null || b.speedLimit == null || a.speedLimit == b.speedLimit
+        return limitsCompatible &&
+            kotlin.math.abs(a.distanceMeters - b.distanceMeters) <= MERGE_MATCH_DISTANCE_METERS
     }
 
     const val DATA_STALE_WARNING_MS = 60_000L

@@ -1022,7 +1022,7 @@ class DashcamService : LifecycleService(), LocationListener {
 
     private fun maybeResolveAddress(location: Location) {
         if (!DashcamSettings.load(this).showAddress) return
-        if (!Geocoder.isPresent()) return
+        if (!Geocoder.isPresent() && !MapProviderSettings.hasBaiduKey(this)) return
         val now = SystemClock.elapsedRealtime()
         val previous = lastAddressLocation
         val movedEnough = previous == null || previous.distanceTo(location) > ADDRESS_REFRESH_DISTANCE_METERS
@@ -1098,17 +1098,41 @@ class DashcamService : LifecycleService(), LocationListener {
 
     @Suppress("DEPRECATION")
     private fun reverseGeocode(location: Location): String? {
-        return try {
-            val address = Geocoder(this, Locale.CHINA)
+        val config = MapProviderSettings.load(this)
+        val hasBaidu = MapProviderSettings.isValidBaiduKey(config.baiduAk)
+        if (config.providerMode == MapProviderMode.BAIDU_ONLY) {
+            return if (hasBaidu) reverseGeocodeBaidu(location, config) else null
+        }
+        if (config.providerMode == MapProviderMode.BAIDU_FIRST && hasBaidu) {
+            reverseGeocodeBaidu(location, config)?.let { return it }
+        }
+        val systemPlace = try {
+            if (!Geocoder.isPresent()) null
+            else Geocoder(this, Locale.CHINA)
                 .getFromLocation(location.latitude, location.longitude, 1)
                 ?.firstOrNull()
-                ?: return null
-            formatPlace(address)
+                ?.let { formatPlace(it) }
         } catch (_: IOException) {
             null
         } catch (_: RuntimeException) {
             null
         }
+        if (!systemPlace.isNullOrBlank()) return systemPlace
+        if (config.providerMode != MapProviderMode.AMAP_ONLY && hasBaidu) {
+            return reverseGeocodeBaidu(location, config)
+        }
+        return null
+    }
+
+    private fun reverseGeocodeBaidu(location: Location, config: MapKeyConfig): String? {
+        val place = BaiduMapWebApi.reverseGeocode(
+            latitude = location.latitude,
+            longitude = location.longitude,
+            ak = config.baiduAk,
+            sk = config.baiduSk,
+            coordType = "wgs84ll"
+        ) ?: return null
+        return place.detail.ifBlank { place.name }.takeIf { it.isNotBlank() }
     }
 
     private fun formatPlace(address: Address): String? {

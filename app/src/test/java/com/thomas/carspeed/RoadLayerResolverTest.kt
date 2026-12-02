@@ -337,4 +337,29 @@ class RoadLayerResolverTest {
     private fun sample(timeMs: Long, pitch: Float, gpsWeak: Boolean = false): RoadAttitudeSample {
         return RoadAttitudeSample(timeMs = timeMs, pitchDegrees = pitch, forwardKnown = true, gpsWeak = gpsWeak)
     }
+
+    @Test
+    fun side_road_triggers_parallel_switch_when_defaulting_to_top_layer() {
+        assertTrue(
+            RoadLayerAlertGate.needsParallelSwitch(
+                alertElevated = true,
+                parallelFlag = RoadLayerAlertGate.PARALLEL_SIDE,
+                elevatedFlag = RoadLayerAlertGate.ELEVATED_NONE
+            )
+        )
+        assertFalse(
+            RoadLayerAlertGate.needsParallelSwitch(
+                alertElevated = true,
+                parallelFlag = RoadLayerAlertGate.PARALLEL_MAIN,
+                elevatedFlag = RoadLayerAlertGate.ELEVATED_NONE
+            )
+        )
+        assertFalse(
+            RoadLayerAlertGate.needsParallelSwitch(
+                alertElevated = false,
+                parallelFlag = RoadLayerAlertGate.PARALLEL_SIDE,
+                elevatedFlag = RoadLayerAlertGate.ELEVATED_NONE
+            )
+        )
+    }
 }

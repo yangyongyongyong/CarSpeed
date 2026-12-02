@@ -354,4 +354,75 @@ class RadarAlertPlannerTest {
             speedLimit = speedLimit
         )
     }
+
+    @Test
+    fun planned_route_merges_same_camera_and_filters_off_route_parallel_noise() {
+        val routeCam = RadarCameraSnapshot(
+            key = "r1",
+            distanceMeters = 450,
+            cameraType = 4,
+            speedLimit = null,
+            latitude = 30.2500,
+            longitude = 120.1500
+        )
+        val sameSpotCruise = RadarCameraSnapshot(
+            key = "c1",
+            distanceMeters = 440,
+            cameraType = 4,
+            speedLimit = 80,
+            latitude = 30.2501,
+            longitude = 120.1501
+        )
+        val offRouteParallelCruise = RadarCameraSnapshot(
+            key = "c_other_layer",
+            distanceMeters = 120,
+            cameraType = 4,
+            speedLimit = 60,
+            latitude = 30.2600,
+            longitude = 120.1600
+        )
+        val onRouteMobileCruise = RadarCameraSnapshot(
+            key = "c_mobile",
+            distanceMeters = 300,
+            cameraType = 4,
+            speedLimit = 70,
+            latitude = 30.2520,
+            longitude = 120.1520
+        )
+        val merged = RadarAlertPlanner.mergeRouteAndCruiseCameras(
+            routeCameras = listOf(routeCam),
+            cruiseCameras = listOf(sameSpotCruise, offRouteParallelCruise, onRouteMobileCruise),
+            plannedRouteActive = true,
+            isMatchedOnRoute = true,
+            isCameraNearRoute = { it.key == "c_mobile" }
+        )
+        assertEquals(2, merged.size)
+        val matched = merged.first { it.key == "r1" }
+        assertEquals(80, matched.speedLimit)
+        assertTrue(merged.any { it.key == "c_mobile" })
+        assertTrue(merged.none { it.key == "c_other_layer" })
+    }
+
+    @Test
+    fun off_route_detour_falls_back_to_live_cruise_cameras() {
+        val routeCam = camera("r1", distanceMeters = 900, speedLimit = 80)
+        val cruiseCam = camera("c_detour", distanceMeters = 200, speedLimit = 60)
+        val merged = RadarAlertPlanner.mergeRouteAndCruiseCameras(
+            routeCameras = listOf(routeCam),
+            cruiseCameras = listOf(cruiseCam),
+            plannedRouteActive = true,
+            isMatchedOnRoute = false,
+            isCameraNearRoute = { false }
+        )
+        assertEquals(listOf(cruiseCam), merged)
+    }
+
+    @Test
+    fun wgs84_to_gcj02_transforms_china_coords_and_preserves_outside() {
+        val (gcjLat, gcjLon) = CoordTransform.wgs84ToGcj02(30.25, 120.15)
+        assertTrue(gcjLat != 30.25 && gcjLon != 120.15)
+        val (outLat, outLon) = CoordTransform.wgs84ToGcj02(37.422, -122.084)
+        assertEquals(37.422, outLat, 1e-9)
+        assertEquals(-122.084, outLon, 1e-9)
+    }
 }

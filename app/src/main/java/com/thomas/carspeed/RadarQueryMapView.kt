@@ -13,6 +13,7 @@ import android.widget.FrameLayout
 import androidx.appcompat.content.res.AppCompatResources
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
+import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.TextureMapView
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.BitmapDescriptorFactory
@@ -39,6 +40,8 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     private val routeLineIds = mutableMapOf<Polyline, Int>()
     private val radarMarkers = mutableListOf<Marker>()
     private val radarIcons = mutableMapOf<Int, RadarIcon>()
+    private val clearStretchMarkers = mutableListOf<Marker>()
+    private val clearStretchIcons = mutableMapOf<String, BitmapDescriptor>()
     private var endpointMarkers = mutableListOf<Marker>()
     private val routeMarkers = mutableMapOf<Marker, Int>()
     private val routeLabelIcons = mutableMapOf<Int, BitmapDescriptor>()
@@ -51,6 +54,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     private var lastStart: LatLng? = null
     private var lastEnd: LatLng? = null
     private lateinit var locateButton: LocationLocateButton
+    private lateinit var scaleBarView: MapScaleBarView
 
     var onRouteSelected: ((Int) -> Unit)? = null
     var onRadarClick: ((VideoTrackRadar) -> Unit)? = null
@@ -75,6 +79,14 @@ internal class RadarQueryMapView @JvmOverloads constructor(
                 bottomMargin = dp(70)
             }
         )
+        scaleBarView = MapScaleBarView(context)
+        addView(
+            scaleBarView,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(12)
+                topMargin = dp(12)
+            }
+        )
         aMap = mapView.map
         aMap.showBuildings(true)
         // 默认是关的：不开的话点小区名、楼名根本不会回调，点了像没反应。
@@ -87,7 +99,17 @@ internal class RadarQueryMapView @JvmOverloads constructor(
             setLogoBottomMargin(dp(132))
         }
         aMap.setOnMapTouchListener { followMe = false }
+        aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
+            override fun onCameraChange(position: CameraPosition?) {
+                refreshScaleBar()
+            }
+
+            override fun onCameraChangeFinish(position: CameraPosition?) {
+                refreshScaleBar()
+            }
+        })
         aMap.setOnMapLoadedListener {
+            refreshScaleBar()
             if (!followMe || routeLines.isNotEmpty()) return@setOnMapLoadedListener
             val position = pendingMe ?: return@setOnMapLoadedListener
             centeredOnMe = false
@@ -175,6 +197,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
             CameraUpdateFactory.newLatLngZoom(position, 16f)
         }
         runCatching { aMap.moveCamera(update) }
+        post { refreshScaleBar() }
     }
 
     /**
@@ -194,7 +217,10 @@ internal class RadarQueryMapView @JvmOverloads constructor(
      */
     fun selectRoute(selectedId: Int) {
         clearRoutes()
-        drawRoutes(lastRoutes, selectedId)
+        clearRadarAndStretchOverlays()
+        val selected = lastRoutes.firstOrNull { it.id == selectedId } ?: lastRoutes.firstOrNull()
+        drawRoutes(lastRoutes, selected?.id ?: selectedId)
+        drawSelectedRouteOverlays(selected)
     }
 
     fun show(routes: List<PlannedRoute>, selectedId: Int, start: LatLng, end: LatLng) {
@@ -210,7 +236,13 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         drawRoutes(routes, selected?.id ?: selectedId)
         addEndpoint(start, BitmapDescriptorFactory.HUE_AZURE)
         addEndpoint(end, BitmapDescriptorFactory.HUE_RED)
-        selected?.radars.orEmpty().forEach { radar ->
+        drawSelectedRouteOverlays(selected)
+        fit(selected?.points.orEmpty().ifEmpty { routes.firstOrNull()?.points.orEmpty() }, start, end)
+    }
+
+    private fun drawSelectedRouteOverlays(selected: PlannedRoute?) {
+        val route = selected ?: return
+        route.radars.forEach { radar ->
             val icon = radarIcon(radar.speedLimit)
             val marker = aMap.addMarker(
                 MarkerOptions()
@@ -223,7 +255,17 @@ internal class RadarQueryMapView @JvmOverloads constructor(
             marker.isInfoWindowEnable = false
             radarMarkers += marker
         }
-        fit(selected?.points.orEmpty().ifEmpty { routes.firstOrNull()?.points.orEmpty() }, start, end)
+        RoutePlanFormat.clearStretchMarks(route).forEach { mark ->
+            val marker = aMap.addMarker(
+                MarkerOptions()
+                    .position(LatLng(mark.latitude, mark.longitude))
+                    .icon(clearStretchBadgeIcon(mark.label))
+                    .anchor(0.5f, if (mark.atStart) 1.95f else 1.85f)
+                    .zIndex(62f)
+            ) ?: return@forEach
+            marker.isInfoWindowEnable = false
+            clearStretchMarkers += marker
+        }
     }
 
     /**
@@ -329,12 +371,56 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         routeMarkers.clear()
     }
 
-    private fun clearOverlays() {
-        clearRoutes()
+    private fun clearRadarAndStretchOverlays() {
         radarMarkers.forEach { it.remove() }
         radarMarkers.clear()
+        clearStretchMarkers.forEach { it.remove() }
+        clearStretchMarkers.clear()
+    }
+
+    private fun clearOverlays() {
+        clearRoutes()
+        clearRadarAndStretchOverlays()
         endpointMarkers.forEach { it.remove() }
         endpointMarkers.clear()
+    }
+
+    private fun refreshScaleBar() {
+        val metersPerPixel = runCatching { aMap.scalePerPixel }.getOrDefault(0f)
+        scaleBarView.updateScale(metersPerPixel)
+    }
+
+    private fun clearStretchBadgeIcon(label: String): BitmapDescriptor {
+        clearStretchIcons[label]?.let { return it }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(10).toFloat()
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val padX = dp(6)
+        val padY = dp(4)
+        val textWidth = textPaint.measureText(label)
+        val fm = textPaint.fontMetrics
+        val textHeight = fm.descent - fm.ascent
+        val width = (textWidth + padX * 2).roundToInt().coerceAtLeast(1)
+        val height = (textHeight + padY * 2).roundToInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 118, 110) }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+        val rect = android.graphics.RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f)
+        canvas.drawRoundRect(rect, dp(6).toFloat(), dp(6).toFloat(), bgPaint)
+        canvas.drawRoundRect(rect, dp(6).toFloat(), dp(6).toFloat(), strokePaint)
+        val baseline = height / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, width / 2f, baseline, textPaint)
+        val icon = BitmapDescriptorFactory.fromBitmap(bitmap)
+        clearStretchIcons[label] = icon
+        return icon
     }
 
     private fun radarIcon(speedLimit: Int?): RadarIcon {
@@ -497,6 +583,81 @@ internal class LocationLocateButton @JvmOverloads constructor(
                 cross
             )
         }
+    }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
+}
+
+
+/**
+ * 查路线页左上角地图比例尺控件，随相机缩放实时更新长度与文字（例如 `500 m` / `2 km`）。
+ */
+internal class MapScaleBarView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 255, 255, 255)
+    }
+    private val bgStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(45, 21, 32, 51)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(21, 32, 51)
+        strokeWidth = dp(2f)
+        strokeCap = Paint.Cap.SQUARE
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(21, 32, 51)
+        textSize = dp(11f)
+        textAlign = Paint.Align.CENTER
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+
+    private var barWidthPx = dp(64f).roundToInt()
+    private var label = "--"
+
+    fun updateScale(metersPerPixel: Float) {
+        val spec = RoutePlanFormat.chooseScaleBar(
+            metersPerPixel = metersPerPixel,
+            maxWidthPx = dp(110f).roundToInt(),
+            minWidthPx = dp(28f).roundToInt()
+        ) ?: return
+        if (spec.widthPx == barWidthPx && spec.label == label) return
+        barWidthPx = spec.widthPx
+        label = spec.label
+        requestLayout()
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val textWidth = textPaint.measureText(label).roundToInt()
+        val contentWidth = max(barWidthPx, textWidth) + dp(16f).roundToInt()
+        val contentHeight = dp(32f).roundToInt()
+        setMeasuredDimension(contentWidth, contentHeight)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (label == "--") return
+        val rect = android.graphics.RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f)
+        val radius = dp(8f)
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        canvas.drawRoundRect(rect, radius, radius, bgStrokePaint)
+
+        val cx = width / 2f
+        val textY = dp(14f)
+        canvas.drawText(label, cx, textY, textPaint)
+
+        val leftX = cx - barWidthPx / 2f
+        val rightX = cx + barWidthPx / 2f
+        val baseY = height - dp(7f)
+        val tickTop = baseY - dp(5f)
+        canvas.drawLine(leftX, baseY, rightX, baseY, barPaint)
+        canvas.drawLine(leftX, tickTop, leftX, baseY, barPaint)
+        canvas.drawLine(rightX, tickTop, rightX, baseY, barPaint)
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density

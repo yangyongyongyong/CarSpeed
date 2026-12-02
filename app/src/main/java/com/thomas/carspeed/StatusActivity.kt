@@ -8,7 +8,10 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.widget.CheckBox
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
@@ -39,6 +42,17 @@ class StatusActivity : AppCompatActivity() {
     private lateinit var rowBluetooth: View
     private lateinit var tvBluetoothStatus: TextView
     private lateinit var btnBluetooth: Button
+    private lateinit var tvUpdateStatus: TextView
+    private lateinit var cbAutoUpdate: CheckBox
+    private lateinit var btnUpdateAction: Button
+    private val updateHandler = Handler(Looper.getMainLooper())
+    private var updatingAutoCheck = false
+    private val updateRefresh = object : Runnable {
+        override fun run() {
+            renderUpdate()
+            updateHandler.postDelayed(this, 1_000L)
+        }
+    }
 
     private val requestLocationLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -88,6 +102,9 @@ class StatusActivity : AppCompatActivity() {
         rowBluetooth = findViewById(R.id.rowBluetooth)
         tvBluetoothStatus = findViewById(R.id.tvBluetoothStatus)
         btnBluetooth = findViewById(R.id.btnBluetooth)
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
+        cbAutoUpdate = findViewById(R.id.cbAutoUpdate)
+        btnUpdateAction = findViewById(R.id.btnUpdateAction)
 
         toolbar.setNavigationOnClickListener { finish() }
 
@@ -142,11 +159,58 @@ class StatusActivity : AppCompatActivity() {
         btnBattery.setOnClickListener {
             openBatteryOptimizationSettings()
         }
+        setupUpdateControls()
     }
 
     override fun onResume() {
         super.onResume()
         render()
+        renderUpdate()
+        updateHandler.removeCallbacks(updateRefresh)
+        updateHandler.postDelayed(updateRefresh, 1_000L)
+    }
+
+    override fun onPause() {
+        updateHandler.removeCallbacks(updateRefresh)
+        super.onPause()
+    }
+
+
+    private fun setupUpdateControls() {
+        cbAutoUpdate.setOnCheckedChangeListener { _, checked ->
+            if (updatingAutoCheck) return@setOnCheckedChangeListener
+            AppUpdateManager.setAutoEnabled(this, checked)
+            renderUpdate()
+        }
+        btnUpdateAction.setOnClickListener {
+            val snap = AppUpdateManager.snapshot(this)
+            if (snap.updateReady) {
+                if (!AppUpdateManager.canInstallPackages(this)) {
+                    Toast.makeText(this, R.string.update_install_permission_required, Toast.LENGTH_LONG).show()
+                    tryStartActivity(AppUpdateManager.installPermissionIntent(this))
+                } else if (!AppUpdateManager.openInstaller(this)) {
+                    Toast.makeText(this, R.string.update_installer_failed, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                AppUpdateManager.checkNow(this, manual = true)
+                renderUpdate()
+            }
+        }
+    }
+
+    private fun renderUpdate() {
+        val snap = AppUpdateManager.snapshot(this)
+        updatingAutoCheck = true
+        cbAutoUpdate.isChecked = snap.autoEnabled
+        updatingAutoCheck = false
+        tvUpdateStatus.text = snap.status
+        btnUpdateAction.isEnabled = !snap.checking && !snap.downloading
+        btnUpdateAction.text = when {
+            snap.downloading -> getString(R.string.update_downloading)
+            snap.checking -> getString(R.string.update_checking)
+            snap.updateReady -> getString(R.string.update_install_now)
+            else -> getString(R.string.update_check_now)
+        }
     }
 
     private fun render() {

@@ -9,7 +9,11 @@ import android.os.Looper
 import android.text.InputType
 import android.widget.Button
 import android.widget.CheckBox
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,6 +48,12 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
     private lateinit var btnClearStretchInterval: Button
     private lateinit var btnClearStretchSpeed: Button
     private lateinit var tvClearStretchEstimate: TextView
+    private lateinit var spMapProviderMode: Spinner
+    private lateinit var btnAmapKey: Button
+    private lateinit var btnBaiduAk: Button
+    private lateinit var btnBaiduSk: Button
+    private lateinit var tvMapCertInfo: TextView
+    private lateinit var btnCopyMapCert: Button
     /** 当前无雷达路段播报配置，改一处就整组写回，避免只改一半。 */
     private var currentClearStretch = RadarClearStretch.Settings()
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -103,6 +113,12 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         btnClearStretchInterval = findViewById(R.id.btnClearStretchInterval)
         btnClearStretchSpeed = findViewById(R.id.btnClearStretchSpeed)
         tvClearStretchEstimate = findViewById(R.id.tvClearStretchEstimate)
+        spMapProviderMode = findViewById(R.id.spMapProviderMode)
+        btnAmapKey = findViewById(R.id.btnAmapKey)
+        btnBaiduAk = findViewById(R.id.btnBaiduAk)
+        btnBaiduSk = findViewById(R.id.btnBaiduSk)
+        tvMapCertInfo = findViewById(R.id.tvMapCertInfo)
+        btnCopyMapCert = findViewById(R.id.btnCopyMapCert)
 
         toolbar.setNavigationOnClickListener { finish() }
         setupControls()
@@ -146,6 +162,7 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         btnRadarThresholds.setOnClickListener { showRadarThresholdDialog() }
         setupTraceControls()
         setupClearStretchControls()
+        setupMapProviderControls()
 
         sbRadarLeadSeconds.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -257,6 +274,7 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         renderStatus()
         renderTraceStatus()
         loadClearStretch()
+        renderMapProviderSettings()
     }
 
     private fun showRadarThresholdDialog() {
@@ -442,6 +460,12 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
     }
 
     private fun roadLayerStatusText(settings: RadarAlertSettings, state: RadarAlertState): String {
+        if (settings.enabled && state.active && state.plannedRouteActive) {
+            return getString(
+                R.string.radar_road_layer_planned_route,
+                state.plannedRouteLabel ?: getString(R.string.radar_planned_route_default_name)
+            )
+        }
         if (settings.enabled && state.active && state.alertRoadInTunnel && !state.roadLayerUsingDefault) {
             return getString(R.string.radar_road_layer_tunnel)
         }
@@ -510,4 +534,126 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
     private fun hasLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
+
+    private fun setupMapProviderControls() {
+        val modes = MapProviderMode.entries
+        val adapter = ArrayAdapter(
+            this,
+            R.layout.spinner_item,
+            modes.map { getString(it.labelRes) }
+        ).apply {
+            setDropDownViewResource(R.layout.spinner_dropdown_item)
+        }
+        spMapProviderMode.adapter = adapter
+        spMapProviderMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (updating) return
+                val current = MapProviderSettings.load(this@RadarAlertSettingsActivity)
+                val selected = modes.getOrElse(position) { MapProviderMode.AMAP_FIRST }
+                if (current.providerMode != selected) {
+                    MapProviderSettings.save(
+                        this@RadarAlertSettingsActivity,
+                        current.copy(providerMode = selected)
+                    )
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        btnAmapKey.setOnClickListener {
+            val current = MapProviderSettings.load(this)
+            askText(
+                titleRes = R.string.map_key_amap_dialog_title,
+                hint = getString(R.string.map_key_amap_dialog_hint),
+                current = current.amapApiKey
+            ) { value ->
+                val trimmed = value.trim()
+                if (trimmed.isNotEmpty() && !MapProviderSettings.isValidAmapKey(trimmed)) {
+                    Toast.makeText(this, R.string.map_key_amap_invalid, Toast.LENGTH_LONG).show()
+                    return@askText
+                }
+                MapProviderSettings.save(this, current.copy(amapApiKey = trimmed))
+                renderMapProviderSettings()
+                Toast.makeText(this, R.string.map_key_saved, Toast.LENGTH_SHORT).show()
+                if (RadarAlertSettingsStore.load(this).enabled) {
+                    RadarAlertController.stop()
+                    RadarAlertService.sync(this)
+                }
+            }
+        }
+        btnBaiduAk.setOnClickListener {
+            val current = MapProviderSettings.load(this)
+            askText(
+                titleRes = R.string.map_key_baidu_ak_dialog_title,
+                hint = getString(R.string.map_key_baidu_ak_dialog_hint),
+                current = current.baiduAk
+            ) { value ->
+                MapProviderSettings.save(this, current.copy(baiduAk = value.trim()))
+                renderMapProviderSettings()
+                Toast.makeText(this, R.string.map_key_saved, Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnBaiduSk.setOnClickListener {
+            val current = MapProviderSettings.load(this)
+            askText(
+                titleRes = R.string.map_key_baidu_sk_dialog_title,
+                hint = getString(R.string.map_key_baidu_sk_dialog_hint),
+                current = current.baiduSk
+            ) { value ->
+                MapProviderSettings.save(this, current.copy(baiduSk = value.trim()))
+                renderMapProviderSettings()
+                Toast.makeText(this, R.string.map_key_saved, Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnCopyMapCert.setOnClickListener {
+            val sha1 = MapProviderSettings.appSigningSha1(this) ?: "未知"
+            if (MapProviderSettings.copyPackageAndSha1(this)) {
+                Toast.makeText(this, getString(R.string.map_key_cert_copied, sha1), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun renderMapProviderSettings() {
+        val config = MapProviderSettings.load(this)
+        updating = true
+        spMapProviderMode.setSelection(MapProviderMode.entries.indexOf(config.providerMode).coerceAtLeast(0))
+        updating = false
+        val amapDisplay = if (config.amapApiKey.isNotEmpty()) {
+            MapProviderSettings.maskKey(config.amapApiKey)
+        } else {
+            val bundled = MapProviderSettings.bundledAmapKey(this)
+            if (bundled.isNotEmpty()) "内置(${MapProviderSettings.maskKey(bundled)})" else "未配置"
+        }
+        btnAmapKey.text = getString(R.string.map_key_amap_btn, amapDisplay)
+        btnBaiduAk.text = getString(R.string.map_key_baidu_ak_btn, MapProviderSettings.maskKey(config.baiduAk))
+        btnBaiduSk.text = getString(R.string.map_key_baidu_sk_btn, MapProviderSettings.maskKey(config.baiduSk))
+        val sha1 = MapProviderSettings.appSigningSha1(this) ?: "--"
+        tvMapCertInfo.text = "包名：$packageName\n签名 SHA1：$sha1"
+    }
+
+    private fun askText(
+        titleRes: Int,
+        hint: String,
+        current: String,
+        onValue: (String) -> Unit
+    ) {
+        val content = layoutInflater.cloneInContext(
+            android.view.ContextThemeWrapper(this, R.style.ThemeOverlay_CarSpeed_Dialog)
+        ).inflate(R.layout.dialog_text_field, null)
+        val field = content.findViewById<TextInputLayout>(R.id.tilDialogInput)
+        val input = content.findViewById<TextInputEditText>(R.id.etDialogInput)
+        field.hint = hint
+        input.setText(current)
+        input.selectAll()
+        input.inputType = InputType.TYPE_CLASS_TEXT
+        AlertDialog.Builder(this)
+            .setTitle(titleRes)
+            .setView(content)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                onValue(input.text?.toString().orEmpty())
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
 }

@@ -10,6 +10,7 @@ class CarSpeedApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         PrivacyConsent.applyToSdk(this)
+        MapProviderSettings.applyAmapKey(this)
         OfflineMapUpdateWorker.enqueue(this)
         TripThumbnailGenerator.enqueueMissing(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

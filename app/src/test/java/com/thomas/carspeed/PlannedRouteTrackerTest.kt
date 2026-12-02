@@ -150,4 +150,61 @@ class PlannedRouteTrackerTest {
         tracker.onFix(RouteProgress.Fix(30.0010, 120.0000))
         assertNull(tracker.nextRadarMeters())
     }
+
+    @Test
+    fun off_route_fixes_trigger_recalculation_and_reset_when_back_on_route() {
+        val a = planned(1, routeA, listOf(radar(30.0140, 120.0000)))
+        val tracker = PlannedRouteTracker()
+        tracker.bind(state(listOf(a)))
+        // 先在路线上走两步
+        tracker.onFix(RouteProgress.Fix(30.0010, 120.0000))
+        tracker.onFix(RouteProgress.Fix(30.0020, 120.0000))
+        assertTrue(tracker.isMatchedOnRoute())
+        assertTrue(!tracker.shouldRecalculateRoute())
+
+        // 连续 5 帧偏离所有候选路线 1 公里以上 -> 触发动态重算
+        repeat(5) { idx ->
+            tracker.onFix(RouteProgress.Fix(30.0020, 120.0200 + idx * 0.001))
+        }
+        assertTrue(!tracker.isMatchedOnRoute())
+        assertTrue(tracker.shouldRecalculateRoute())
+
+        // 回到路线上 -> 偏航计数清零
+        tracker.onFix(RouteProgress.Fix(30.0030, 120.0000))
+        tracker.onFix(RouteProgress.Fix(30.0040, 120.0000))
+        assertTrue(tracker.isMatchedOnRoute())
+        assertTrue(!tracker.shouldRecalculateRoute())
+    }
+
+    @Test
+    fun route_radars_report_shrinking_along_distance_and_destination_arrival() {
+        val endLat = 30.0150
+        val endLon = 120.0000
+        val a = planned(1, routeA, listOf(radar(30.0100, 120.0000)))
+        val tracker = PlannedRouteTracker()
+        tracker.bind(
+            PlannedRouteStore.State(
+                endName = "终点",
+                endLatitude = endLat,
+                endLongitude = endLon,
+                routes = listOf(a),
+                selectedRouteId = 1,
+                savedAtMs = 1L
+            )
+        )
+        tracker.onFix(RouteProgress.Fix(30.0010, 120.0000))
+        tracker.onFix(RouteProgress.Fix(30.0020, 120.0000))
+        val d1 = tracker.radarsAheadWithDistance().first().aheadMeters
+        tracker.onFix(RouteProgress.Fix(30.0060, 120.0000))
+        val d2 = tracker.radarsAheadWithDistance().first().aheadMeters
+        assertTrue("沿着路线前进，到雷达距离应减小: $d1 -> $d2", d2 < d1)
+        assertTrue(tracker.isPointNearActiveRouteAhead(30.0100, 120.0001))
+        assertTrue(!tracker.isPointNearActiveRouteAhead(30.0100, 120.0100))
+
+        // 尚未到达终点
+        assertTrue(!tracker.hasArrivedAtDestination(30.0060, 120.0000))
+        // 到达终点 50 米内
+        tracker.onFix(RouteProgress.Fix(30.0148, 120.0000))
+        assertTrue(tracker.hasArrivedAtDestination(30.0148, 120.0000))
+    }
 }

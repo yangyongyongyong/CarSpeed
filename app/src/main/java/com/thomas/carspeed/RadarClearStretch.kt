@@ -20,6 +20,7 @@ internal object RadarClearStretch {
     const val MAX_SPAN_METERS = 50_000
     const val MIN_INTERVAL_SECONDS = 3
     const val MAX_INTERVAL_SECONDS = 120
+    const val DEFAULT_MIN_SPEAK_DELTA_METERS = 50
 
     data class Settings(
         val enabled: Boolean = false,
@@ -33,14 +34,20 @@ internal object RadarClearStretch {
     }
 
     /**
-     * 一次播报循环的状态。remainingMeters 是「到下一个雷达还有多远」，
-     * 因为要播的是「还剩多少没雷达」，所以剩得越少，播的公里数越小。
+     * 一次播报循环的状态。remainingMetersExact 连续按每秒车速扣减，
+     * 不会因为两次播报之间还没满 5 秒（或变化不足 50 米）就把已走过的距离丢掉。
      */
     data class Session(
         val startedAtMs: Long,
         val spanMeters: Int,
         val lastSpokenAtMs: Long,
-        val lastSpokenMeters: Int
+        val lastSpokenMeters: Int,
+        val remainingMetersExact: Double = spanMeters.toDouble()
+    )
+
+    data class AdvanceResult(
+        val session: Session?,
+        val speakText: String?
     )
 
     /**
@@ -57,6 +64,63 @@ internal object RadarClearStretch {
         // 有雷达但离得比门槛还近：这段根本不算「没有雷达的路」，不报。
         if (nextRadarMeters < span) return false
         return span >= STOP_BELOW_METERS
+    }
+
+    /**
+     * 计算空路播报的初始跨度：有规划路线且下一个雷达更远时，使用真实沿路距离（上限 50 公里），
+     * 否则使用用户设置的跨度。
+     */
+    fun initialSpanMeters(nextRadarMeters: Int?, settings: Settings): Int {
+        val span = settings.spanMeters.coerceIn(MIN_SPAN_METERS, MAX_SPAN_METERS)
+        return if (nextRadarMeters != null && nextRadarMeters >= span) {
+            nextRadarMeters.coerceAtMost(MAX_SPAN_METERS)
+        } else {
+            span
+        }
+    }
+
+    /**
+     * 推进一拍空路播报：连续扣减剩余距离，裁剪到前方已知最近摄像头，并按周期决定是否出声。
+     */
+    fun advance(
+        session: Session,
+        speedKmh: Float,
+        elapsedMs: Long,
+        nextCameraMeters: Int?,
+        nowMs: Long,
+        settings: Settings,
+        minDeltaMeters: Int = DEFAULT_MIN_SPEAK_DELTA_METERS
+    ): AdvanceResult {
+        if (!settings.enabled) return AdvanceResult(null, null)
+        if (nextCameraMeters != null && nextCameraMeters < STOP_BELOW_METERS) {
+            return AdvanceResult(null, null)
+        }
+        val safeSpeed = if (speedKmh.isFinite() && speedKmh > 0f) speedKmh else 0f
+        val travelled = (safeSpeed / 3.6) * (elapsedMs.coerceAtLeast(0L) / 1000.0)
+        val rawRemaining = (session.remainingMetersExact - travelled).coerceAtLeast(0.0)
+        val clampedExact = if (nextCameraMeters != null) {
+            minOf(rawRemaining, nextCameraMeters.toDouble())
+        } else {
+            rawRemaining
+        }
+        val remainingInt = clampedExact.toInt().coerceAtLeast(0)
+        val updated = session.copy(remainingMetersExact = clampedExact)
+        if (shouldStop(updated, remainingInt, nowMs)) {
+            return AdvanceResult(null, null)
+        }
+        if (!shouldSpeakNow(updated, remainingInt, nowMs, settings)) {
+            return AdvanceResult(updated, null)
+        }
+        if (updated.lastSpokenAtMs > 0L &&
+            kotlin.math.abs(remainingInt - updated.lastSpokenMeters) < minDeltaMeters
+        ) {
+            return AdvanceResult(updated, null)
+        }
+        val spoken = updated.copy(
+            lastSpokenAtMs = nowMs,
+            lastSpokenMeters = remainingInt
+        )
+        return AdvanceResult(spoken, text(remainingInt))
     }
 
     /**
@@ -103,12 +167,12 @@ internal object RadarClearStretch {
     fun text(remainingMeters: Int): String {
         val meters = remainingMeters.coerceAtLeast(0)
         return if (meters >= 1000) {
-            val km = meters / 1000.0
-            // 一位小数就够，多了听着啰嗦；整公里时去掉「.0」。
-            val shown = if (km == km.toInt().toDouble()) {
-                "${km.toInt()}"
+            // 四舍五入到 0.1 公里后再判断是否整公里，避免 7983 米读成「8.0公里内无测速」。
+            val tenths = kotlin.math.round(meters / 100.0).toInt()
+            val shown = if (tenths % 10 == 0) {
+                "${tenths / 10}"
             } else {
-                String.format(Locale.US, "%.1f", km)
+                "${tenths / 10}.${tenths % 10}"
             }
             "${shown}公里内无测速"
         } else {

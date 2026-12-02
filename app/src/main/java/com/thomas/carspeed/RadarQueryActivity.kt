@@ -293,6 +293,9 @@ class RadarQueryActivity : AppCompatActivity() {
         )
         PlannedRouteStore.save(this, state)
         RadarAlertController.reloadPlannedRoute(this)
+        if (RadarAlertSettingsStore.load(this).enabled) {
+            RadarAlertService.sync(this)
+        }
         if (!AmapNavigate.openRoutePlan(this, end)) {
             toast(R.string.radar_query_amap_missing)
         }

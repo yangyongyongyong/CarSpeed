@@ -43,7 +43,9 @@ data class RadarAlertState(
     val alertRoadLayerElevated: Boolean = true,
     val alertRoadInTunnel: Boolean = false,
     val roadLayerUsingDefault: Boolean = true,
-    val roadLayerCorrectedByDivergence: Boolean = false
+    val roadLayerCorrectedByDivergence: Boolean = false,
+    val plannedRouteActive: Boolean = false,
+    val plannedRouteLabel: String? = null
 )
 
 object RadarAlertController {
@@ -53,6 +55,10 @@ object RadarAlertController {
     private const val CLEAR_STRETCH_MIN_DELTA_METERS = 50
     /** 空路播报的检查节拍。间隔本来是秒级，1 秒足够准，又不至于太费电。 */
     private const val CLEAR_STRETCH_TICK_MS = 1_000L
+    private const val GPS_FALLBACK_STALE_MS = 2_000L
+    private const val REROUTE_COOLDOWN_MS = 30_000L
+    private const val REROUTE_MIN_DEST_METERS = 200.0
+    private const val ROUTE_EVAL_MIN_GAP_MS = 800L
 
     /**
      * 预警留档。默认跟着 debug 版本打开：正式版不往用户手机上写这种日志。
@@ -99,6 +105,7 @@ object RadarAlertController {
     private var roadLayerUsingDefault = true
     private var roadLayerCorrectedByDivergence = false
     private var elevatedFlag = RoadLayerAlertGate.ELEVATED_NONE
+    private var parallelFlag = RoadLayerAlertGate.PARALLEL_NONE
     private var pendingSwitchSinceMs = 0L
     private var lastSwitchAtMs = 0L
     /** 正在进行的「前方多少米无测速」循环播报，null 表示没有。 */
@@ -108,6 +115,10 @@ object RadarAlertController {
     private var clearStretchUpdatedAtMs = 0L
     /** 已规划路线的行进判断，见 [PlannedRouteTracker]。 */
     private val routeTracker = PlannedRouteTracker()
+    private var rerouteQuery: RoutePlanQuery? = null
+    private var rerouteInFlight = false
+    private var lastRerouteAtMs = 0L
+    private var lastRouteEvalAtMs = 0L
     /** 「车正好开到雷达点」的判定，见 [RadarPassCrossing]。 */
     private val passCrossing = RadarPassCrossing()
     /** 精确落点定时器：到点就在雷达跟前响，而不是等高德下一次回调。 */
@@ -129,11 +140,14 @@ object RadarAlertController {
         override fun run() {
             val context = appContext ?: return
             val now = System.currentTimeMillis()
+            val settings = RadarAlertSettingsStore.load(context)
+            if (routeTracker.isUsingPlannedRoute()) {
+                evaluatePlannedRouteCameras(settings, now)
+            }
+            finalizePassedLockIfMissing(settings, now)
             advanceClearStretch(
-                settings = RadarAlertSettingsStore.load(context),
+                settings = settings,
                 nowMs = now,
-                // 之前这里写死 0，等于认定前方永远没有摄像头；空路播报启动后
-                // 即使后面真的出现了雷达也不会停，和实际播报对不上。
                 nextCameraMeters = nearestCameraAheadMeters(now)
             )
             mainHandler.postDelayed(this, CLEAR_STRETCH_TICK_MS)
@@ -141,7 +155,18 @@ object RadarAlertController {
     }
 
     private val aimlessListener = object : AimlessModeListener {
-        override fun onUpdateTrafficFacility(infos: Array<AMapNaviTrafficFacilityInfo>?) = Unit
+        override fun onUpdateTrafficFacility(infos: Array<AMapNaviTrafficFacilityInfo>?) {
+            val now = System.currentTimeMillis()
+            dataHealth = dataHealth.copy(lastDataAtMs = now)
+            state = state.copy(lastRadarDataAtMs = now)
+            val speedCameras = infos.orEmpty()
+                .filter { RadarAlertPlanner.isSpeedCamera(it.getBroadcastType()) }
+                .toTypedArray()
+            if (speedCameras.isNotEmpty()) {
+                handleCameraInfo(speedCameras)
+                advancePassTone(now)
+            }
+        }
 
         override fun onUpdateAimlessModeElecCameraInfo(cameraInfo: Array<AMapNaviTrafficFacilityInfo>?) {
             handleCameraInfo(cameraInfo.orEmpty())
@@ -156,7 +181,10 @@ object RadarAlertController {
     }
 
     private val parallelRoadListener = ParallelRoadListener { status ->
-        onParallelRoad(status?.getmElevatedRoadStatusFlag() ?: RoadLayerAlertGate.ELEVATED_NONE)
+        onParallelRoad(
+            elevated = status?.getmElevatedRoadStatusFlag() ?: RoadLayerAlertGate.ELEVATED_NONE,
+            parallel = status?.getmParallelRoadStatusFlag() ?: RoadLayerAlertGate.PARALLEL_NONE
+        )
     }
 
     private val naviListener = object : SimpleNaviListener() {
@@ -172,19 +200,19 @@ object RadarAlertController {
             lastCarAccuracyMeters = location.accuracy
             lastCarFixAtMs = now
             lastCarGpsTimeMs = location.time ?: 0L
-            // 有规划路线时，顺手判断一下现在跑在哪条上。判不出来就沿用上一条，
-            // 等轨迹攒够再切——不拿单帧 GPS 乱跳。
-            if (routeTracker.currentState() != null &&
-                RadarBroadcastFix.isPosition(lastCarLatitude, lastCarLongitude)
-            ) {
-                routeTracker.onFix(RouteProgress.Fix(lastCarLatitude, lastCarLongitude))
-            }
             val speed = location.speed
             if (speed > 0f) {
-                // getSpeed() 是米/秒（和系统 Location 一致），必须换算，
-                // 否则 ETA 会被放大 3.6 倍，20 秒阈值在一公里外就开始喊。
-                naviSpeedKmh = RadarAlertPlanner.cruiseSpeedKmh(speed)
+                naviSpeedKmh = RadarAlertPlanner.cruiseSpeedKmh(speed, latestSpeedKmh)
                 naviSpeedAtMs = now
+            }
+            if (RadarBroadcastFix.isPosition(lastCarLatitude, lastCarLongitude)) {
+                val effectiveSpeed = RadarAlertPlanner.etaSpeedKmh(
+                    naviSpeedKmh = naviSpeedKmh,
+                    naviSpeedAtMs = naviSpeedAtMs,
+                    vehicleSpeedKmh = latestSpeedKmh,
+                    nowMs = now
+                )
+                onRoutePositionUpdate(lastCarLatitude, lastCarLongitude, effectiveSpeed, now)
             }
             // 每帧 GPS 都重算「车离雷达还有多远」，把提示音排到真正到点那一刻。
             // 这一步必须在 speed 的早退之外：车停下时也要把定时器收掉。
@@ -230,11 +258,15 @@ object RadarAlertController {
             activeNavi?.addAMapNaviListener(naviListener)
             activeNavi?.addAimlessModeListener(aimlessListener)
             activeNavi?.addParallelRoadListener(parallelRoadListener)
+            activeNavi?.setCameraInfoUpdateEnabled(true)
             activeNavi?.startGPS(1_000L)
-            activeNavi?.startAimlessMode(AimLessMode.CAMERA_DETECTED)
+            activeNavi?.startAimlessMode(AimLessMode.CAMERA_AND_SPECIALROAD_DETECTED)
             navi = activeNavi
             resetRoadLayer(settings.unknownRoadLayerElevated)
             routeTracker.bind(PlannedRouteStore.load(context.applicationContext))
+            rerouteInFlight = false
+            lastRerouteAtMs = 0L
+            lastRouteEvalAtMs = 0L
             clearStretch = null
             mainHandler.removeCallbacks(clearStretchTick)
             mainHandler.postDelayed(clearStretchTick, CLEAR_STRETCH_TICK_MS)
@@ -255,7 +287,9 @@ object RadarAlertController {
                 alertRoadLayerElevated = settings.unknownRoadLayerElevated,
                 alertRoadInTunnel = false,
                 roadLayerUsingDefault = true,
-                roadLayerCorrectedByDivergence = false
+                roadLayerCorrectedByDivergence = false,
+                plannedRouteActive = routeTracker.isUsingPlannedRoute(),
+                plannedRouteLabel = plannedRouteLabelText()
             )
         } catch (error: Exception) {
             runCatching { activeNavi?.stopAimlessMode() }
@@ -309,8 +343,11 @@ object RadarAlertController {
         heldFixByKey.clear()
         clearPassTone()
         clearRouteCameras()
+        rerouteQuery?.cancel()
+        rerouteQuery = null
+        rerouteInFlight = false
         AMapNavi.setTtsPlaying(false)
-        state = state.copy(active = false)
+        state = state.copy(active = false, plannedRouteActive = false, plannedRouteLabel = null)
     }
 
     fun updateSpeed(speedKmh: Float) {
@@ -354,9 +391,12 @@ object RadarAlertController {
         if (shouldSwitch) maybeSwitchElevated()
     }
 
-    private fun onParallelRoad(flag: Int) {
-        synchronized(roadLock) { elevatedFlag = flag }
-        RoadLayerEngine.setAmapElevatedFlag(flag)
+    private fun onParallelRoad(elevated: Int, parallel: Int = RoadLayerAlertGate.PARALLEL_NONE) {
+        synchronized(roadLock) {
+            elevatedFlag = elevated
+            parallelFlag = parallel
+        }
+        RoadLayerEngine.setAmapElevatedFlag(elevated)
         maybeSwitchElevated()
     }
 
@@ -367,6 +407,7 @@ object RadarAlertController {
             roadLayerUsingDefault = true
             roadLayerCorrectedByDivergence = false
             elevatedFlag = RoadLayerAlertGate.ELEVATED_NONE
+            parallelFlag = RoadLayerAlertGate.PARALLEL_NONE
             pendingSwitchSinceMs = 0L
             lastSwitchAtMs = 0L
         }
@@ -390,22 +431,29 @@ object RadarAlertController {
     }
 
     private fun maybeSwitchElevated(nowMs: Long = System.currentTimeMillis()) {
+        // 已绑定本 App 发起的规划路线时，以规划路径为准，不再按默认重叠道路顶层强行切换高架/主路。
+        if (routeTracker.isUsingPlannedRoute()) {
+            synchronized(roadLock) { pendingSwitchSinceMs = 0L }
+            return
+        }
         val activeNavi = navi ?: return
-        val doSwitch = synchronized(roadLock) {
-            if (!RoadLayerAlertGate.needsSwitch(alertLayerElevated, elevatedFlag)) {
+        val switchType = synchronized(roadLock) {
+            val needElevated = RoadLayerAlertGate.needsSwitch(alertLayerElevated, elevatedFlag)
+            val needParallel = RoadLayerAlertGate.needsParallelSwitch(alertLayerElevated, parallelFlag, elevatedFlag)
+            if (!needElevated && !needParallel) {
                 pendingSwitchSinceMs = 0L
-                false
+                0
             } else if (nowMs - lastSwitchAtMs < RoadLayerAlertGate.SWITCH_COOLDOWN_MS) {
-                false
+                0
             } else {
                 lastSwitchAtMs = nowMs
                 pendingSwitchSinceMs = nowMs
-                true
+                if (needElevated) RoadLayerAlertGate.SWITCH_TYPE_ELEVATED else RoadLayerAlertGate.SWITCH_TYPE_PARALLEL
             }
         }
-        if (doSwitch) {
+        if (switchType != 0) {
             RoadLayerEngine.noteOwnParallelSwitch()
-            runCatching { activeNavi.switchParallelRoad(RoadLayerAlertGate.SWITCH_TYPE_ELEVATED) }
+            runCatching { activeNavi.switchParallelRoad(switchType) }
         }
     }
 
@@ -482,6 +530,9 @@ object RadarAlertController {
      */
     fun reloadPlannedRoute(context: Context) {
         routeTracker.bind(PlannedRouteStore.load(context.applicationContext))
+        rerouteInFlight = false
+        lastRerouteAtMs = 0L
+        syncPlannedRouteState()
     }
 
     /** 当前跑在规划路线的第几条、下一个雷达还有多远，给界面显示用。 */
@@ -490,6 +541,194 @@ object RadarAlertController {
         val next = routeTracker.nextRadarMeters()
         val distance = if (next == null) "之后没有测速" else "下一个 ${RadarAlertPlanner.distanceText(next)}"
         return "按规划路线：${route.label.ifBlank { "路线 ${route.id}" }} · $distance"
+    }
+
+    private fun plannedRouteLabelText(): String? {
+        val route = routeTracker.currentRoute() ?: return null
+        val endName = routeTracker.currentState()?.endName?.trim().orEmpty()
+        val routeName = route.label.ifBlank { "路线 ${route.id + 1}" }
+        return if (endName.isNotEmpty()) "$endName · $routeName" else routeName
+    }
+
+    private fun syncPlannedRouteState() {
+        state = state.copy(
+            plannedRouteActive = routeTracker.isUsingPlannedRoute(),
+            plannedRouteLabel = plannedRouteLabelText()
+        )
+    }
+
+    /**
+     * 系统 GPS 位置兜底入口：当高德巡航位置回调尚未就绪或暂未刷新时，
+     * 把 WGS-84 坐标转成 GCJ-02 实时驱动规划路线识别、偏航重算与雷达预警。
+     */
+    fun updateVehicleLocation(
+        latitudeWgs84: Double,
+        longitudeWgs84: Double,
+        bearingDegrees: Float,
+        speedKmh: Float,
+        accuracyMeters: Float?
+    ) {
+        if (!state.active) return
+        if (!RadarBroadcastFix.isPosition(latitudeWgs84, longitudeWgs84)) return
+        val now = System.currentTimeMillis()
+        val (gcjLat, gcjLon) = CoordTransform.wgs84ToGcj02(latitudeWgs84, longitudeWgs84)
+        val naviFresh = lastCarFixAtMs > 0L && now - lastCarFixAtMs <= GPS_FALLBACK_STALE_MS
+        if (!naviFresh) {
+            lastCarLatitude = gcjLat
+            lastCarLongitude = gcjLon
+            if (bearingDegrees.isFinite() && bearingDegrees in 0f..360f) {
+                lastCarBearing = bearingDegrees
+            }
+            if (accuracyMeters != null && accuracyMeters.isFinite()) {
+                lastCarAccuracyMeters = accuracyMeters
+            }
+            lastCarFixAtMs = now
+        }
+        if (routeTracker.isUsingPlannedRoute()) {
+            onRoutePositionUpdate(
+                latGcj = if (naviFresh && RadarBroadcastFix.isPosition(lastCarLatitude, lastCarLongitude)) lastCarLatitude else gcjLat,
+                lonGcj = if (naviFresh && RadarBroadcastFix.isPosition(lastCarLatitude, lastCarLongitude)) lastCarLongitude else gcjLon,
+                speedKmh = RadarAlertPlanner.etaSpeedKmh(naviSpeedKmh, naviSpeedAtMs, speedKmh, now),
+                nowMs = now
+            )
+            advancePassTone(now)
+        }
+    }
+
+    private fun onRoutePositionUpdate(latGcj: Double, lonGcj: Double, speedKmh: Float, nowMs: Long) {
+        if (!routeTracker.isUsingPlannedRoute()) return
+        val prevRouteId = routeTracker.currentRouteId
+        routeTracker.onFix(RouteProgress.Fix(latGcj, lonGcj))
+        if (routeTracker.currentRouteId != prevRouteId) {
+            // 动态切换候选路线后，刷新界面展示与空路剩余距离基线
+            syncPlannedRouteState()
+        }
+        val context = appContext
+        if (context != null && routeTracker.hasArrivedAtDestination(latGcj, lonGcj)) {
+            PlannedRouteStore.clear(context)
+            routeTracker.clear()
+            syncPlannedRouteState()
+            return
+        }
+        if (speedKmh >= RadarAlertPlanner.MIN_SPEED_FOR_ETA_KMH) {
+            maybeRecalculatePlannedRoute(latGcj, lonGcj, nowMs)
+            val settings = context?.let { RadarAlertSettingsStore.load(it) }
+            if (settings != null && settings.enabled) {
+                evaluatePlannedRouteCameras(settings, nowMs)
+            }
+        }
+    }
+
+    private fun maybeRecalculatePlannedRoute(latGcj: Double, lonGcj: Double, nowMs: Long) {
+        if (rerouteInFlight) return
+        if (!routeTracker.shouldRecalculateRoute()) return
+        if (nowMs - lastRerouteAtMs < REROUTE_COOLDOWN_MS) return
+        val context = appContext ?: return
+        val saved = routeTracker.currentState() ?: return
+        val remainingDirect = RouteProgress.distance(
+            RouteProgress.Fix(latGcj, lonGcj),
+            RouteProgress.Fix(saved.endLatitude, saved.endLongitude)
+        )
+        if (remainingDirect <= REROUTE_MIN_DEST_METERS) return
+
+        rerouteInFlight = true
+        lastRerouteAtMs = nowMs
+        val query = rerouteQuery ?: RoutePlanQuery(context).also { rerouteQuery = it }
+        val start = PlaceTip(
+            name = "当前位置",
+            detail = "",
+            latitude = latGcj,
+            longitude = lonGcj,
+            poiId = ""
+        )
+        val end = PlaceTip(
+            name = saved.endName,
+            detail = "",
+            latitude = saved.endLatitude,
+            longitude = saved.endLongitude,
+            poiId = ""
+        )
+        query.calculateIndependent(
+            start = start,
+            end = end,
+            onSuccess = { newRoutes ->
+                rerouteInFlight = false
+                if (!state.active || !routeTracker.isUsingPlannedRoute()) return@calculateIndependent
+                val updated = PlannedRouteStore.State(
+                    endName = saved.endName,
+                    endLatitude = saved.endLatitude,
+                    endLongitude = saved.endLongitude,
+                    routes = newRoutes,
+                    selectedRouteId = newRoutes.first().id,
+                    savedAtMs = System.currentTimeMillis()
+                )
+                PlannedRouteStore.save(context, updated)
+                routeTracker.bind(updated)
+                routeTracker.onFix(RouteProgress.Fix(latGcj, lonGcj))
+                activeCameraLock = null
+                clearStretch = null
+                syncPlannedRouteState()
+                val settings = RadarAlertSettingsStore.load(context)
+                if (settings.enabled) {
+                    evaluatePlannedRouteCameras(settings, System.currentTimeMillis())
+                }
+            },
+            onError = {
+                rerouteInFlight = false
+            }
+        )
+    }
+
+    private fun plannedRouteSnapshots(): List<RadarCameraSnapshot> {
+        if (!routeTracker.isUsingPlannedRoute()) return emptyList()
+        return routeTracker.radarsAheadWithDistance().mapNotNull { item ->
+            val radar = item.radar
+            val key = RadarAlertPlanner.cameraKey(
+                longitude = radar.longitude,
+                latitude = radar.latitude,
+                broadcastType = radar.cameraType,
+                speedLimit = radar.speedLimit
+            )
+            if (key in passedCameraKeys) return@mapNotNull null
+            if (RadarBroadcastFix.isPosition(radar.latitude, radar.longitude)) {
+                cameraFixByKey.putIfAbsent(key, radar.latitude to radar.longitude)
+                reportedRadarByKey.putIfAbsent(key, radar.latitude to radar.longitude)
+            }
+            RadarCameraSnapshot(
+                key = key,
+                distanceMeters = item.aheadMeters.coerceAtLeast(1),
+                cameraType = radar.cameraType,
+                speedLimit = radar.speedLimit?.takeIf { it > 0 },
+                latitude = radar.latitude,
+                longitude = radar.longitude
+            )
+        }
+    }
+
+    private fun evaluatePlannedRouteCameras(settings: RadarAlertSettings, nowMs: Long) {
+        if (!settings.enabled || !state.active || !routeTracker.isUsingPlannedRoute()) return
+        if (nowMs - lastRouteEvalAtMs < ROUTE_EVAL_MIN_GAP_MS) return
+        lastRouteEvalAtMs = nowMs
+        val speedKmh = currentEtaOrGpsSpeedKmh(nowMs)
+            .takeIf { it >= RadarAlertPlanner.MIN_SPEED_FOR_ETA_KMH } ?: return
+        val cameras = RadarAlertPlanner.mergeRouteAndCruiseCameras(
+            routeCameras = plannedRouteSnapshots(),
+            cruiseCameras = emptyList(),
+            plannedRouteActive = true,
+            isMatchedOnRoute = routeTracker.isMatchedOnRoute(),
+            isCameraNearRoute = { cam -> routeTracker.isPointNearActiveRouteAhead(cam.latitude, cam.longitude) }
+        )
+        if (cameras.isEmpty() && activeCameraLock == null) return
+        val road = roadSnapshot()
+        processCameraCandidates(
+            settings = settings,
+            now = nowMs,
+            speedKmh = speedKmh,
+            cameras = cameras,
+            road = road,
+            suppressSpeech = false,
+            layerPrefix = null
+        )
     }
 
     fun traceSummary(context: Context): String = RadarAlertTrace.summary(context)
@@ -545,14 +784,20 @@ object RadarAlertController {
         val placed = placeCameras(cameraInfo, now)
         rememberSpeedCameras(placed, now)
         val road = roadSnapshot()
-        val overlapMode = RoadLayerAlertGate.mode(
-            alertElevated = road.alertElevated,
-            elevatedFlag = road.elevatedFlag,
-            pendingSwitchSinceMs = road.pendingSwitchSinceMs,
-            nowMs = now
-        )
-        if (overlapMode == OverlapAlertMode.SUPPRESS) return
-        val layerPrefix = if (overlapMode == OverlapAlertMode.LAYER) {
+        val plannedActive = routeTracker.isUsingPlannedRoute()
+        val overlapMode = if (plannedActive) {
+            OverlapAlertMode.NORMAL
+        } else {
+            RoadLayerAlertGate.mode(
+                alertElevated = road.alertElevated,
+                elevatedFlag = road.elevatedFlag,
+                pendingSwitchSinceMs = road.pendingSwitchSinceMs,
+                nowMs = now
+            )
+        }
+        // 切换平行路的短暂稳定期内只延后语音，不再整段丢弃摄像头跟踪与经过判断。
+        val suppressSpeech = overlapMode == OverlapAlertMode.SUPPRESS
+        val layerPrefix = if (!plannedActive && overlapMode == OverlapAlertMode.LAYER) {
             if (road.alertElevated) "高架" else "地面"
         } else {
             null
@@ -563,7 +808,7 @@ object RadarAlertController {
             vehicleSpeedKmh = latestSpeedKmh,
             nowMs = now
         ).takeIf { it >= RadarAlertPlanner.MIN_SPEED_FOR_ETA_KMH } ?: return
-        val cameras = placed.mapNotNull { item ->
+        val cruiseCameras = placed.mapNotNull { item ->
             if (item.key in passedCameraKeys) return@mapNotNull null
             val info = item.info
             RadarCameraSnapshot(
@@ -575,6 +820,34 @@ object RadarAlertController {
                 longitude = item.held.longitude
             )
         }
+        val cameras = RadarAlertPlanner.mergeRouteAndCruiseCameras(
+            routeCameras = plannedRouteSnapshots(),
+            cruiseCameras = cruiseCameras,
+            plannedRouteActive = plannedActive,
+            isMatchedOnRoute = routeTracker.isMatchedOnRoute(),
+            isCameraNearRoute = { cam -> routeTracker.isPointNearActiveRouteAhead(cam.latitude, cam.longitude) }
+        )
+        lastRouteEvalAtMs = now
+        processCameraCandidates(
+            settings = settings,
+            now = now,
+            speedKmh = speedKmh,
+            cameras = cameras,
+            road = road,
+            suppressSpeech = suppressSpeech,
+            layerPrefix = layerPrefix
+        )
+    }
+
+    private fun processCameraCandidates(
+        settings: RadarAlertSettings,
+        now: Long,
+        speedKmh: Float,
+        cameras: List<RadarCameraSnapshot>,
+        road: RoadSnapshot,
+        suppressSpeech: Boolean,
+        layerPrefix: String?
+    ) {
         val selection = RadarAlertPlanner.selectActiveCamera(
             cameras = cameras,
             currentLock = activeCameraLock,
@@ -633,9 +906,14 @@ object RadarAlertController {
             startClearStretch(settings, now, nextRadarMeters)
             return
         }
-        // 前方又冒出一部测速雷达：不管是不是刚锁上的，空路都到头了，循环播报停掉。
-        // 只看当前巡航回调会漏掉另一路层或规划路线上的雷达，用合并后的最近距离判断。
-        if (nearestCameraAheadMeters(now) != null) clearStretch = null
+        // 只有真实巡航雷达已经进入有效预警范围、或已知最近雷达不足 100 米时才结束空路播报；
+        // 不能因为规划路线上 10 公里外有雷达就把刚开启的「最近几公里无测速」立即杀掉。
+        val activeClearSpan = clearStretch?.spanMeters ?: settings.clearStretchSpanMeters
+        val hasNearCruiseCamera = cameras.any { it.distanceMeters in 1 until activeClearSpan }
+        val nextAhead = nearestCameraAheadMeters(now)
+        if (hasNearCruiseCamera || (nextAhead != null && nextAhead < RadarClearStretch.STOP_BELOW_METERS)) {
+            clearStretch = null
+        }
         val nearest = selection.camera ?: return
 
         val distance = nearest.distanceMeters
@@ -646,8 +924,8 @@ object RadarAlertController {
         val fired = firedThresholdsByCamera[nearest.key].orEmpty()
         if (RadarAlertPlanner.shouldSpeakFarUnknownLimitAlert(nearest, fired)) {
             val text = withRoadLayer(layerPrefix, RadarAlertPlanner.farUnknownLimitAlertText(distance))
-            val speech = describeSpeech(now)
-            val spoke = speak(text, now)
+            val speech = if (suppressSpeech) "切层等待" else describeSpeech(now)
+            val spoke = !suppressSpeech && speak(text, now)
             logRadarAlert(
                 kind = "提前",
                 speech = speech,
@@ -706,12 +984,14 @@ object RadarAlertController {
             return
         }
 
-        firedThresholdsByCamera.getOrPut(nearest.key) { mutableSetOf() } +=
-            RadarAlertPlanner.thresholdsToMark(dueThresholds, threshold)
         val speedLimit = nearest.speedLimit
         val text = withRoadLayer(layerPrefix, buildAlertText(threshold, speedKmh, speedLimit))
-        val speech = describeSpeech(now)
-        val spoke = speak(text, now)
+        val speech = if (suppressSpeech) "切层等待" else describeSpeech(now)
+        val spoke = !suppressSpeech && speak(text, now)
+        if (!suppressSpeech) {
+            firedThresholdsByCamera.getOrPut(nearest.key) { mutableSetOf() } +=
+                RadarAlertPlanner.thresholdsToMark(dueThresholds, threshold)
+        }
         logRadarAlert(
             kind = "预警",
             speech = speech,
@@ -767,6 +1047,42 @@ object RadarAlertController {
      *
      * @param nextRadarMeters 本次回调里除刚经过那部以外，前方还有没有雷达、最近的多远。
      */
+    private fun currentEtaOrGpsSpeedKmh(nowMs: Long): Float {
+        return RadarAlertPlanner.etaSpeedKmh(
+            naviSpeedKmh = naviSpeedKmh,
+            naviSpeedAtMs = naviSpeedAtMs,
+            vehicleSpeedKmh = latestSpeedKmh,
+            nowMs = nowMs
+        )
+    }
+
+    /**
+     * 经过摄像头进入空路段后，高德经常不再推送巡航电子眼回调。
+     * 在每秒定时器里同步兜底判断锁定的摄像头是否已经通过，确保空路播报能准时启动。
+     */
+    private fun finalizePassedLockIfMissing(settings: RadarAlertSettings, nowMs: Long) {
+        val lock = activeCameraLock ?: return
+        val missingMs = nowMs - lock.lastSeenAtMs
+        val passedBySilence = (lock.enteredPassZone || passToneFiredKey == lock.key) &&
+            missingMs >= RadarAlertPlanner.PASS_UNLOCK_MISSING_MS
+        val lostForTooLong = missingMs >= RadarAlertPlanner.LOST_UNLOCK_MS
+        if (!passedBySilence && !lostForTooLong) return
+
+        activeCameraLock = null
+        cancelPassToneTick()
+        passCrossing.reset()
+        if (passedBySilence && passedCameraKeys.add(lock.key)) {
+            if (passToneFiredKey != lock.key) {
+                playPassTone()
+            }
+            val nextRadarMeters = listOfNotNull(
+                routeTracker.nextRadarMeters(),
+                freshRouteCameras(nowMs).filter { it.distanceMeters > 0 }.minOfOrNull { it.distanceMeters }
+            ).minOrNull()
+            startClearStretch(settings, nowMs, nextRadarMeters)
+        }
+    }
+
     private fun startClearStretch(
         settings: RadarAlertSettings,
         nowMs: Long,
@@ -779,18 +1095,15 @@ object RadarAlertController {
             referenceSpeedKmh = settings.clearStretchReferenceSpeedKmh
         )
         if (!RadarClearStretch.shouldStart(nextRadarMeters, config)) return
-        clearStretchSpeedKmh = latestSpeedKmh
+        clearStretchSpeedKmh = currentEtaOrGpsSpeedKmh(nowMs)
         clearStretchUpdatedAtMs = nowMs
-        // 有规划路线且知道下一个雷达在哪时，空路的真实尽头是路线上的下一个雷达，
-        // 不是拍脑袋的设定跨度。这样「还剩 4.3 公里没测速」是真的 4.3 公里。
-        val spanMeters = nextRadarMeters
-            ?.takeIf { it in 0..config.spanMeters }
-            ?: config.spanMeters
+        val spanMeters = RadarClearStretch.initialSpanMeters(nextRadarMeters, config)
         clearStretch = RadarClearStretch.Session(
             startedAtMs = nowMs,
             spanMeters = spanMeters,
             lastSpokenAtMs = 0L,
-            lastSpokenMeters = spanMeters
+            lastSpokenMeters = spanMeters,
+            remainingMetersExact = spanMeters.toDouble()
         )
     }
 
@@ -810,35 +1123,38 @@ object RadarAlertController {
             intervalSeconds = settings.clearStretchIntervalSeconds,
             referenceSpeedKmh = settings.clearStretchReferenceSpeedKmh
         )
-        if (!config.enabled) {
-            clearStretch = null
-            return
-        }
-        // 按速度×时间扣减：空路段没有雷达回调可等，用时间推是唯一稳的办法。
         val elapsedMs = (nowMs - clearStretchUpdatedAtMs).coerceAtLeast(0L)
-        val travelled = clearStretchSpeedKmh / 3.6f * (elapsedMs / 1000f)
+        val liveSpeed = currentEtaOrGpsSpeedKmh(nowMs)
+        val avgSpeed = if (clearStretchSpeedKmh > 0f && liveSpeed > 0f) {
+            (clearStretchSpeedKmh + liveSpeed) / 2f
+        } else {
+            maxOf(clearStretchSpeedKmh, liveSpeed)
+        }
         clearStretchUpdatedAtMs = nowMs
-        clearStretchSpeedKmh = latestSpeedKmh
-        var remaining = (session.lastSpokenMeters - travelled.toInt()).coerceAtLeast(0)
-        // 前方真实摄像头的距离就是这段空路的尽头：播报值不能超过它，到了也立刻收尾。
-        if (nextCameraMeters != null && nextCameraMeters < RadarClearStretch.STOP_BELOW_METERS) {
-            clearStretch = null
-            return
+        clearStretchSpeedKmh = liveSpeed
+        val result = RadarClearStretch.advance(
+            session = session,
+            speedKmh = avgSpeed,
+            elapsedMs = elapsedMs,
+            nextCameraMeters = nextCameraMeters,
+            nowMs = nowMs,
+            settings = config,
+            minDeltaMeters = CLEAR_STRETCH_MIN_DELTA_METERS
+        )
+        if (result.speakText != null && result.session != null) {
+            val spoke = speak(result.speakText, nowMs)
+            clearStretch = if (spoke) {
+                result.session
+            } else {
+                // 若因 2.5s 语音最小间隔暂未播出，保留精确剩余里程，下一拍继续尝试。
+                result.session.copy(
+                    lastSpokenAtMs = session.lastSpokenAtMs,
+                    lastSpokenMeters = session.lastSpokenMeters
+                )
+            }
+        } else {
+            clearStretch = result.session
         }
-        remaining = RadarClearStretch.clampRemaining(remaining, nextCameraMeters)
-        if (RadarClearStretch.shouldStop(session, remaining, nowMs)) {
-            clearStretch = null
-            return
-        }
-        if (!RadarClearStretch.shouldSpeakNow(session, remaining, nowMs, config)) return
-        // 剩余距离被前方雷达裁剪后可能长时间不变，避免每次都念同一个数字。
-        if (session.lastSpokenAtMs > 0L &&
-            kotlin.math.abs(remaining - session.lastSpokenMeters) < CLEAR_STRETCH_MIN_DELTA_METERS
-        ) {
-            return
-        }
-        speak(RadarClearStretch.text(remaining), nowMs)
-        clearStretch = session.copy(lastSpokenAtMs = nowMs, lastSpokenMeters = remaining)
     }
 
     private fun withRoadLayer(prefix: String?, text: String): String {

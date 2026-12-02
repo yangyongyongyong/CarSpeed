@@ -11,8 +11,23 @@ val localProperties = Properties().apply {
 }
 
 val amapApiKey = (project.findProperty("AMAP_API_KEY") as String?)
+    ?: System.getenv("AMAP_API_KEY")
     ?: localProperties.getProperty("AMAP_API_KEY")
     ?: ""
+
+val releaseStorePath = (project.findProperty("ANDROID_KEYSTORE_PATH") as String?)
+    ?: System.getenv("ANDROID_KEYSTORE_PATH")
+val releaseStorePass = (project.findProperty("ANDROID_KEYSTORE_PASS") as String?)
+    ?: System.getenv("ANDROID_KEYSTORE_PASS")
+val releaseKeyAlias = (project.findProperty("ANDROID_KEY_ALIAS") as String?)
+    ?: System.getenv("ANDROID_KEY_ALIAS")
+val releaseKeyPass = (project.findProperty("ANDROID_KEY_PASS") as String?)
+    ?: System.getenv("ANDROID_KEY_PASS")
+    ?: releaseStorePass
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+    !releaseStorePass.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    file(releaseStorePath).isFile
 
 android {
     namespace = "com.thomas.carspeed"
@@ -22,8 +37,8 @@ android {
         applicationId = "com.thomas.carspeed"
         minSdk = 26
         targetSdk = 36
-        versionCode = 151
-        versionName = "1.5.17"
+        versionCode = 152
+        versionName = "1.5.18"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
@@ -37,10 +52,24 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -79,6 +108,7 @@ dependencies {
     implementation("com.alphacephei:vosk-android:0.3.75@aar")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
