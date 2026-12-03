@@ -130,11 +130,13 @@ internal class RadarQueryMapView @JvmOverloads constructor(
                 }
             })
             setOnMapLoadedListener {
-                refreshScaleBar()
-                if (!followMe || routeLines.isNotEmpty()) return@setOnMapLoadedListener
-                val position = pendingMe ?: return@setOnMapLoadedListener
-                centeredOnMe = false
-                showMyLocation(position)
+                runCatching {
+                    refreshScaleBar()
+                    if (!followMe || routeLines.isNotEmpty()) return@setOnMapLoadedListener
+                    val position = pendingMe ?: return@setOnMapLoadedListener
+                    centeredOnMe = false
+                    showMyLocation(position)
+                }.onFailure { AppDiagnosticLog.log(context, "RadarMap", "onMapLoaded failed", it) }
             }
             setOnPolylineClickListener { line ->
                 val id = routeLineIds[line] ?: return@setOnPolylineClickListener
@@ -181,13 +183,15 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         pickedMarker?.remove()
         pickedMarker = null
         val target = position ?: return
-        pickedMarker = aMap?.addMarker(
-            MarkerOptions()
-                .position(target)
-                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE))
-                .anchor(0.5f, 1f)
-                .zIndex(70f)
-        )
+        pickedMarker = runCatching {
+            aMap?.addMarker(
+                MarkerOptions()
+                    .position(target)
+                    .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE))
+                    .anchor(0.5f, 1f)
+                    .zIndex(70f)
+            )
+        }.onFailure { AppDiagnosticLog.log(context, "RadarMap", "showPicked failed", it) }.getOrNull()
     }
 
     private var pickedMarker: Marker? = null
@@ -197,17 +201,20 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         pendingMe = position
         val marker = myLocationMarker
         if (marker == null) {
-            val created = aMap?.addMarker(
-                MarkerOptions()
-                    .position(position)
-                    .icon(locationIcon())
-                    .anchor(0.5f, 0.5f)
-                    .zIndex(40f)
-            ) ?: return
+            val created = runCatching {
+                val icon = locationIcon() ?: return
+                aMap?.addMarker(
+                    MarkerOptions()
+                        .position(position)
+                        .icon(icon)
+                        .anchor(0.5f, 0.5f)
+                        .zIndex(40f)
+                )
+            }.onFailure { AppDiagnosticLog.log(context, "RadarMap", "showMyLocation addMarker failed", it) }.getOrNull() ?: return
             created.isInfoWindowEnable = false
             myLocationMarker = created
         } else {
-            marker.position = position
+            runCatching { marker.position = position }
         }
         locateButton.visibility = View.VISIBLE
         if (!followMe || routeLines.isNotEmpty()) return
@@ -264,26 +271,31 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     private fun drawSelectedRouteOverlays(selected: PlannedRoute?) {
         val route = selected ?: return
         route.radars.forEach { radar ->
-            val icon = radarIcon(radar.speedLimit)
-            val marker = aMap?.addMarker(
-                MarkerOptions()
-                    .position(LatLng(radar.latitude, radar.longitude))
-                    .icon(icon.bitmap)
-                    .anchor(0.5f, icon.anchorY)
-                    .zIndex(58f)
-            ) ?: return@forEach
+            val icon = radarIcon(radar.speedLimit) ?: return@forEach
+            val marker = runCatching {
+                aMap?.addMarker(
+                    MarkerOptions()
+                        .position(LatLng(radar.latitude, radar.longitude))
+                        .icon(icon.bitmap)
+                        .anchor(0.5f, icon.anchorY)
+                        .zIndex(58f)
+                )
+            }.getOrNull() ?: return@forEach
             marker.`object` = radar
             marker.isInfoWindowEnable = false
             radarMarkers += marker
         }
         RoutePlanFormat.clearStretchMarks(route).forEach { mark ->
-            val marker = aMap?.addMarker(
-                MarkerOptions()
-                    .position(LatLng(mark.latitude, mark.longitude))
-                    .icon(clearStretchBadgeIcon(mark.label))
-                    .anchor(0.5f, if (mark.atStart) 1.95f else 1.85f)
-                    .zIndex(62f)
-            ) ?: return@forEach
+            val badge = clearStretchBadgeIcon(mark.label) ?: return@forEach
+            val marker = runCatching {
+                aMap?.addMarker(
+                    MarkerOptions()
+                        .position(LatLng(mark.latitude, mark.longitude))
+                        .icon(badge)
+                        .anchor(0.5f, if (mark.atStart) 1.95f else 1.85f)
+                        .zIndex(62f)
+                )
+            }.getOrNull() ?: return@forEach
             marker.isInfoWindowEnable = false
             clearStretchMarkers += marker
         }
@@ -301,24 +313,29 @@ internal class RadarQueryMapView @JvmOverloads constructor(
 
     private fun addRoute(route: PlannedRoute, selected: Boolean) {
         if (route.points.size < 2) return
-        val line = aMap?.addPolyline(
-            PolylineOptions()
-                .addAll(route.points)
-                .width(if (selected) dp(7).toFloat() else dp(5).toFloat())
-                .color(if (selected) ROUTE_COLOR else ALT_ROUTE_COLOR)
-                .zIndex(if (selected) 26f else 10f)
-        ) ?: return
+        val line = runCatching {
+            aMap?.addPolyline(
+                PolylineOptions()
+                    .addAll(route.points)
+                    .width(if (selected) dp(7).toFloat() else dp(5).toFloat())
+                    .color(if (selected) ROUTE_COLOR else ALT_ROUTE_COLOR)
+                    .zIndex(if (selected) 26f else 10f)
+            )
+        }.getOrNull() ?: return
         routeLines += line
         routeLineIds[line] = route.id
         // 线上再压一个编号，点编号和点线一个效果，细线不好点中时还有个抓手。
         val label = routeLabelPosition(route) ?: return
-        val marker = aMap?.addMarker(
-            MarkerOptions()
-                .position(label)
-                .icon(routeLabelIcon(selected))
-                .anchor(0.5f, 0.5f)
-                .zIndex(if (selected) 27f else 11f)
-        ) ?: return
+        val labelIcon = routeLabelIcon(selected) ?: return
+        val marker = runCatching {
+            aMap?.addMarker(
+                MarkerOptions()
+                    .position(label)
+                    .icon(labelIcon)
+                    .anchor(0.5f, 0.5f)
+                    .zIndex(if (selected) 27f else 11f)
+            )
+        }.getOrNull() ?: return
         marker.isInfoWindowEnable = false
         routeMarkers[marker] = route.id
     }
@@ -330,7 +347,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         return points[points.size / 2]
     }
 
-    private fun routeLabelIcon(selected: Boolean): BitmapDescriptor {
+    private fun routeLabelIcon(selected: Boolean): BitmapDescriptor? {
         val key = if (selected) 1 else 0
         routeLabelIcons[key]?.let { return it }
         val size = dp(20)
@@ -354,19 +371,21 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         }
         val baseline = radius - (textPaint.fontMetrics.ascent + textPaint.fontMetrics.descent) / 2f
         canvas.drawText(label, radius, baseline, textPaint)
-        val icon = BitmapDescriptorFactory.fromBitmap(bitmap)
+        val icon = runCatching { BitmapDescriptorFactory.fromBitmap(bitmap) }.getOrNull() ?: return null
         routeLabelIcons[key] = icon
         return icon
     }
 
     private fun addEndpoint(position: LatLng, hue: Float) {
-        val marker = aMap?.addMarker(
-            MarkerOptions()
-                .position(position)
-                .icon(BitmapDescriptorFactory.defaultMarker(hue))
-                .anchor(0.5f, 1f)
-                .zIndex(50f)
-        ) ?: return
+        val marker = runCatching {
+            aMap?.addMarker(
+                MarkerOptions()
+                    .position(position)
+                    .icon(BitmapDescriptorFactory.defaultMarker(hue))
+                    .anchor(0.5f, 1f)
+                    .zIndex(50f)
+            )
+        }.getOrNull() ?: return
         marker.isInfoWindowEnable = false
         endpointMarkers += marker
     }
@@ -416,7 +435,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         }
     }
 
-    private fun clearStretchBadgeIcon(label: String): BitmapDescriptor {
+    private fun clearStretchBadgeIcon(label: String): BitmapDescriptor? {
         clearStretchIcons[label]?.let { return it }
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -444,12 +463,12 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         canvas.drawRoundRect(rect, dp(6).toFloat(), dp(6).toFloat(), strokePaint)
         val baseline = height / 2f - (fm.ascent + fm.descent) / 2f
         canvas.drawText(label, width / 2f, baseline, textPaint)
-        val icon = BitmapDescriptorFactory.fromBitmap(bitmap)
+        val icon = runCatching { BitmapDescriptorFactory.fromBitmap(bitmap) }.getOrNull() ?: return null
         clearStretchIcons[label] = icon
         return icon
     }
 
-    private fun radarIcon(speedLimit: Int?): RadarIcon {
+    private fun radarIcon(speedLimit: Int?): RadarIcon? {
         val limit = speedLimit?.takeIf { it > 0 }
         val key = limit ?: NO_LIMIT
         radarIcons[key]?.let { return it }
@@ -491,7 +510,8 @@ internal class RadarQueryMapView @JvmOverloads constructor(
             val baseline = pill.centerY() - (textPaint.fontMetrics.ascent + textPaint.fontMetrics.descent) / 2f
             canvas.drawText(label, width / 2f, baseline, textPaint)
         }
-        val icon = RadarIcon(BitmapDescriptorFactory.fromBitmap(bitmap), (iconSize / 2f) / height)
+        val desc = runCatching { BitmapDescriptorFactory.fromBitmap(bitmap) }.getOrNull() ?: return null
+        val icon = RadarIcon(desc, (iconSize / 2f) / height)
         radarIcons[key] = icon
         return icon
     }
@@ -526,7 +546,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    private fun locationIcon(): BitmapDescriptor {
+    private fun locationIcon(): BitmapDescriptor? {
         myLocationIcon?.let { return it }
         val size = dp(16)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -544,7 +564,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
                 strokeWidth = dp(2).toFloat()
             }
         )
-        val icon = BitmapDescriptorFactory.fromBitmap(bitmap)
+        val icon = runCatching { BitmapDescriptorFactory.fromBitmap(bitmap) }.getOrNull() ?: return null
         myLocationIcon = icon
         return icon
     }

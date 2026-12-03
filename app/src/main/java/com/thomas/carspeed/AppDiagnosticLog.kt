@@ -10,9 +10,13 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.io.BufferedOutputStream
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * 轻量级本地诊断日志与崩溃捕获：
@@ -216,6 +220,64 @@ object AppDiagnosticLog {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }.getOrNull()
+    }
+
+    fun exportZipArchive(context: Context, targetFile: File, note: String = "") {
+        val app = context.applicationContext
+        val versionName = AppUpdateManager.installedVersionName(app)
+        val versionCode = AppUpdateManager.installedVersionCode(app)
+        val deviceUid = DeviceUid.get(app)
+        val sha1 = MapProviderSettings.appSigningSha1(app) ?: "未知"
+        val report = buildReport(app)
+        val crash = readLastCrash(app)
+        val eventsFile = File(diagDir(app), EVENTS_FILE)
+        val eventsText = if (eventsFile.isFile) {
+            runCatching { eventsFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                .let { if (it.length > 400_000) it.takeLast(400_000) else it }
+        } else {
+            ""
+        }
+        val radarFile = File(app.filesDir, "radar-alert-log.txt")
+        val radarText = if (radarFile.isFile) {
+            runCatching { radarFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                .let { if (it.length > 400_000) it.takeLast(400_000) else it }
+        } else {
+            ""
+        }
+        val buildInfo = buildString {
+            appendLine("app_version=v$versionName ($versionCode)")
+            appendLine("version_name=$versionName")
+            appendLine("version_code=$versionCode")
+            appendLine("package_name=${app.packageName}")
+            appendLine("signing_sha1=$sha1")
+            appendLine("device_uid=$deviceUid")
+            appendLine("manufacturer=${Build.MANUFACTURER}")
+            appendLine("brand=${Build.BRAND}")
+            appendLine("model=${Build.MODEL}")
+            appendLine("android_release=${Build.VERSION.RELEASE}")
+            appendLine("sdk_int=${Build.VERSION.SDK_INT}")
+            appendLine("exported_at=${timestamp()}")
+        }
+        val summary = buildString {
+            appendLine("app_version=v$versionName ($versionCode)")
+            appendLine("device_uid=$deviceUid")
+            if (note.isNotBlank()) appendLine("user_note=$note")
+            appendLine("summary=${summary(app)}")
+        }
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(targetFile))).use { zos ->
+            writeZipEntry(zos, "summary.txt", summary)
+            writeZipEntry(zos, "build_info.txt", buildInfo)
+            writeZipEntry(zos, "diagnostics_report.txt", report)
+            if (crash.isNotBlank()) writeZipEntry(zos, "last_crash.txt", crash)
+            if (eventsText.isNotBlank()) writeZipEntry(zos, "app_events.log", eventsText)
+            if (radarText.isNotBlank()) writeZipEntry(zos, "radar_alert_log.txt", radarText)
+        }
+    }
+
+    private fun writeZipEntry(zos: ZipOutputStream, name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
     }
 
     fun clearLogs(context: Context) {

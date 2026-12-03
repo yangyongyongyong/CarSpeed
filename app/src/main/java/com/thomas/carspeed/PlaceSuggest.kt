@@ -132,7 +132,16 @@ internal class PlaceSuggest(context: Context) {
             200f,
             LAT_LON_TYPE_AUTONAVI
         )
-        val search = com.amap.api.services.geocoder.GeocodeSearch(appContext)
+        val search = runCatching { com.amap.api.services.geocoder.GeocodeSearch(appContext) }
+            .onFailure {
+                AppDiagnosticLog.log(appContext, "PlaceSuggest", "GeocodeSearch init failed", it)
+                if (fallbackBaidu) {
+                    describePlaceBaidu(id, latitude, longitude, config, fallbackAmap = false, onResult)
+                } else {
+                    mainHandler.post { if (id == geocodeId) onResult(null) }
+                }
+            }
+            .getOrNull() ?: return
         search.setOnGeocodeSearchListener(
             object : com.amap.api.services.geocoder.GeocodeSearch.OnGeocodeSearchListener {
                 override fun onRegeocodeSearched(result: com.amap.api.services.geocoder.RegeocodeResult?, code: Int) {
@@ -281,7 +290,16 @@ internal class PlaceSuggest(context: Context) {
                 location = LatLonPoint(biasLatitude, biasLongitude)
             }
         }
-        val search = Inputtips(appContext, query)
+        val search = runCatching { Inputtips(appContext, query) }
+            .onFailure {
+                AppDiagnosticLog.log(appContext, "PlaceSuggest", "Inputtips construct exception", it)
+                if (fallbackBaidu) {
+                    suggestBaidu(id, keyword, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
+                } else {
+                    deliverError(id, "高德输入提示初始化失败，请检查隐私协议与 Key", onError)
+                }
+            }
+            .getOrNull() ?: return
         search.setInputtipsListener { tips, code ->
             if (id != requestId) return@setInputtipsListener
             if (code == AMapException.CODE_AMAP_SUCCESS) {

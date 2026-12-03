@@ -485,17 +485,17 @@ class MapRouteView @JvmOverloads constructor(
     fun onHostResume() {
         if (hostResumed) return
         hostResumed = true
-        mapView.onResume()
+        runCatching { mapView.onResume() }
     }
 
     fun onHostPause() {
         if (!hostResumed) return
         hostResumed = false
-        mapView.onPause()
+        runCatching { mapView.onPause() }
     }
 
     fun onHostLowMemory() {
-        mapView.onLowMemory()
+        runCatching { mapView.onLowMemory() }
     }
 
     override fun onAttachedToWindow() {
@@ -514,8 +514,8 @@ class MapRouteView @JvmOverloads constructor(
         surfaceNudgeListener = null
         offlineManager?.destroy()
         offlineManager = null
-        mapView.onPause()
-        mapView.onDestroy()
+        runCatching { mapView.onPause() }
+        runCatching { mapView.onDestroy() }
         super.onDetachedFromWindow()
     }
 

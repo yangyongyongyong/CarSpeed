@@ -47,10 +47,14 @@ class StatusActivity : AppCompatActivity() {
     private lateinit var cbAutoUpdate: CheckBox
     private lateinit var btnUpdateAction: Button
     private lateinit var tvDiagSummary: TextView
+    private lateinit var tvDiagUploadStatus: TextView
+    private lateinit var btnDiagUpload: Button
     private lateinit var btnDiagView: Button
     private lateinit var btnDiagCopy: Button
     private lateinit var btnDiagShare: Button
     private lateinit var btnDiagClear: Button
+    private val diagUploadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var diagUploading = false
     private lateinit var btnTogglePermissions: Button
     private lateinit var permissionsContainer: View
     private var permissionsExpanded: Boolean? = null
@@ -115,6 +119,8 @@ class StatusActivity : AppCompatActivity() {
         cbAutoUpdate = findViewById(R.id.cbAutoUpdate)
         btnUpdateAction = findViewById(R.id.btnUpdateAction)
         tvDiagSummary = findViewById(R.id.tvDiagSummary)
+        tvDiagUploadStatus = findViewById(R.id.tvDiagUploadStatus)
+        btnDiagUpload = findViewById(R.id.btnDiagUpload)
         btnDiagView = findViewById(R.id.btnDiagView)
         btnDiagCopy = findViewById(R.id.btnDiagCopy)
         btnDiagShare = findViewById(R.id.btnDiagShare)
@@ -197,9 +203,15 @@ class StatusActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        diagUploadExecutor.shutdown()
+        super.onDestroy()
+    }
+
 
 
     private fun setupDiagControls() {
+        btnDiagUpload.setOnClickListener { promptUploadLogs() }
         btnDiagView.setOnClickListener {
             val report = AppDiagnosticLog.buildReport(this)
             val scroll = android.widget.ScrollView(this).apply {
@@ -249,6 +261,114 @@ class StatusActivity : AppCompatActivity() {
 
     private fun renderDiagnostics() {
         tvDiagSummary.text = AppDiagnosticLog.summary(this)
+        tvDiagUploadStatus.text = if (diagUploading) {
+            getString(R.string.diag_uploading_server)
+        } else {
+            LogUploadClient.lastSummary(this)
+        }
+        btnDiagUpload.isEnabled = !diagUploading
+        btnDiagUpload.setText(if (diagUploading) R.string.diag_uploading_server else R.string.diag_upload_server)
+    }
+
+    private fun promptUploadLogs() {
+        if (diagUploading) return
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (4 * density).toInt())
+        }
+        container.addView(TextView(this).apply {
+            text = getString(R.string.diag_upload_dialog_desc)
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@StatusActivity, R.color.text_secondary))
+        })
+        val inputLayout = layoutInflater.cloneInContext(
+            android.view.ContextThemeWrapper(this, R.style.ThemeOverlay_CarSpeed_Dialog)
+        ).inflate(R.layout.dialog_text_field, container, false)
+        val til = inputLayout.findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.tilDialogInput)
+        val et = inputLayout.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.etDialogInput)
+        til.hint = getString(R.string.diag_upload_note_hint)
+        if (AppDiagnosticLog.hasCrashLog(this)) {
+            et.setText("点击查路线跳回首页")
+        }
+        val chipsRow = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
+        }
+        val chipsInner = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+        }
+        listOf("点击查路线跳回首页", "地址联想无候选", "测速雷达漏报/无测速异常").forEach { preset ->
+            val chip = com.google.android.material.button.MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = preset
+                textSize = 12f
+                isAllCaps = false
+                setOnClickListener {
+                    et.setText(preset)
+                    et.setSelection(preset.length)
+                }
+            }
+            chipsInner.addView(
+                chip,
+                android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * density).toInt() }
+            )
+        }
+        chipsRow.addView(chipsInner)
+        container.addView(chipsRow)
+        container.addView(inputLayout)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.diag_upload_dialog_title)
+            .setView(container)
+            .setPositiveButton(R.string.diag_upload_submit, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val note = et.text?.toString().orEmpty()
+                if (!LogUploadPolicy.validIssueDescription(note)) {
+                    til.error = getString(R.string.diag_upload_note_hint)
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                startUploadLogs(note)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun startUploadLogs(note: String) {
+        if (diagUploading) return
+        diagUploading = true
+        renderDiagnostics()
+        diagUploadExecutor.execute {
+            val result = LogUploadClient.upload(this, note)
+            runOnUiThread {
+                diagUploading = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                renderDiagnostics()
+                val dialog = AlertDialog.Builder(this)
+                    .setTitle(if (result.ok) "日志上传成功" else "日志上传失败")
+                    .setMessage(result.message)
+                    .setPositiveButton(android.R.string.ok, null)
+                if (result.ok && result.logId.isNotEmpty()) {
+                    dialog.setNeutralButton(R.string.diag_upload_copy_id) { _, _ ->
+                        val cm = getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("carspeed-log-id", "${result.logId}\nUID: ${result.deviceUid}"))
+                        Toast.makeText(this, R.string.diag_upload_id_copied, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                dialog.show()
+            }
+        }
     }
 
     private fun applyPermissionsCollapseState() {

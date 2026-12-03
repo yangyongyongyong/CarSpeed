@@ -97,6 +97,7 @@ class RadarQueryActivity : AppCompatActivity() {
         placeSuggest = PlaceSuggest(this)
         routeQuery = RoutePlanQuery(this)
         setContentView(R.layout.activity_radar_query)
+        AppDiagnosticLog.log(this, "RadarQuery", "setContentView ok")
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         etStart = findViewById(R.id.etStart)
         etEnd = findViewById(R.id.etEnd)
@@ -159,6 +160,7 @@ class RadarQueryActivity : AppCompatActivity() {
         }
         runCatching { useCurrentLocation(forActiveField = false) }
             .onFailure { AppDiagnosticLog.log(this, "RadarQuery", "initial location failed", it) }
+        AppDiagnosticLog.log(this, "RadarQuery", "onCreate end")
     }
 
     /**
@@ -316,6 +318,7 @@ class RadarQueryActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppDiagnosticLog.log(this, "RadarQuery", "onResume")
         MapProviderSettings.applyAmapKey(this)
         queryMap.onHostResume()
         if (resumeLocationUpdates) {
@@ -488,7 +491,8 @@ class RadarQueryActivity : AppCompatActivity() {
     }
 
     private fun deliverFix(location: Location) {
-        if (isDestroyed) return
+        if (isFinishing || isDestroyed) return
+        runCatching {
         val tip = placeFrom(location)
         if (routes.isEmpty()) {
             queryMap.showMyLocation(LatLng(tip.latitude, tip.longitude))
@@ -515,6 +519,7 @@ class RadarQueryActivity : AppCompatActivity() {
             locationForActiveField = false
             fillActive(tip)
         }
+        }.onFailure { AppDiagnosticLog.log(this, "RadarQuery", "deliverFix failed", it) }
     }
 
     private fun placeFrom(location: Location): PlaceTip {

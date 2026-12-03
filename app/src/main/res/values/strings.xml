@@ -581,7 +581,15 @@
     <string name="diag_section_title">日志诊断与问题上报</string>
     <string name="diag_view_logs">查看日志</string>
     <string name="diag_copy_report">复制报告</string>
-    <string name="diag_share_report">导出并上报日志</string>
+    <string name="diag_upload_server">上传排查日志给开发者</string>
+    <string name="diag_uploading_server">正在打包并上传日志…</string>
+    <string name="diag_upload_dialog_title">上传排查日志给开发者</string>
+    <string name="diag_upload_dialog_desc">将生成脱敏诊断 ZIP（含版本、设备 UID、崩溃记录、查路线/地图事件与最近雷达留档），直接上传到 carspeedlog 服务，默认保留 90 天。不包含高德/百度完整密钥、账号或原始 Android ID。</string>
+    <string name="diag_upload_note_hint">请填写异常现象（必填，至少 4 个字）</string>
+    <string name="diag_upload_submit">上传日志</string>
+    <string name="diag_upload_copy_id">复制编号</string>
+    <string name="diag_upload_id_copied">已复制日志编号</string>
+    <string name="diag_share_report">导出本地日志文件</string>
     <string name="diag_clear_logs">清空日志</string>
     <string name="diag_dialog_title">诊断报告预览</string>
     <string name="diag_copied">已复制完整诊断报告到剪贴板</string>
