@@ -8,6 +8,10 @@
 -keep class com.loc.** { *; }
 -keep class com.amap.** { *; }
 -keep class com.alibaba.idst.nls.** { *; }
+# 高德导航语音库 libneonuijni_public.so 通过 JNI 按类名/方法名回调：
+# 缺了 nui 包会被 R8 混淆/裁剪，点击查询路线创建 AMapNavi 时 SIGABRT。
+-keep class com.alibaba.idst.nui.** { *; }
+-keepclassmembers class com.alibaba.idst.nui.** { *; }
 -keep class com.ta.utdid2.** { *; }
 -keep class com.ut.device.** { *; }
 -dontwarn com.amap.**

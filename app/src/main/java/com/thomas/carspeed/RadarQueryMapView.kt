@@ -537,7 +537,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        AppDiagnosticLog.log(context, "RadarMap", "onAttachedToWindow hostResumed=${'$'}hostResumed hasMap=${'$'}{aMap != null}")
+        AppDiagnosticLog.log(context, "RadarMap", "onAttachedToWindow hostResumed=$hostResumed hasMap=${aMap != null}")
         if (hostResumed) {
             runCatching { mapView?.onResume() }
                 .onFailure { AppDiagnosticLog.log(context, "RadarMap", "mapView.onResume failed", it) }

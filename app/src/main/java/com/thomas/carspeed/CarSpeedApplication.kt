@@ -10,7 +10,7 @@ class CarSpeedApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppDiagnosticLog.installUncaughtHandler(this)
-        AppDiagnosticLog.log(this, "App", "onCreate v${'$'}{AppUpdateManager.installedVersionName(this)}(${'$'}{AppUpdateManager.installedVersionCode(this)})")
+        AppDiagnosticLog.log(this, "App", "onCreate v${AppUpdateManager.installedVersionName(this)}(${AppUpdateManager.installedVersionCode(this)})")
         PrivacyConsent.applyToSdk(this)
         MapProviderSettings.applyAmapKey(this)
         OfflineMapUpdateWorker.enqueue(this)
@@ -49,7 +49,7 @@ class CarSpeedApplication : Application() {
 
     private fun logLifecycle(activity: Activity, event: String) {
         if (activity is CameraRecordActivity || activity is RadarQueryActivity) {
-            AppDiagnosticLog.log(this, "Lifecycle", "${'$'}{activity.javaClass.simpleName}.${'$'}event finishing=${'$'}{activity.isFinishing}")
+            AppDiagnosticLog.log(this, "Lifecycle", "${activity.javaClass.simpleName}.$event finishing=${activity.isFinishing}")
         }
     }
 

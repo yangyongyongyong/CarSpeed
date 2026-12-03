@@ -492,7 +492,7 @@ class RadarQueryActivity : AppCompatActivity() {
 
     private fun deliverFix(location: Location) {
         if (isFinishing || isDestroyed) return
-        AppDiagnosticLog.log(this, "RadarQuery", "deliverFix provider=${'$'}{location.provider}")
+        AppDiagnosticLog.log(this, "RadarQuery", "deliverFix provider=${location.provider}")
         runCatching {
         val tip = placeFrom(location)
         if (routes.isEmpty()) {
