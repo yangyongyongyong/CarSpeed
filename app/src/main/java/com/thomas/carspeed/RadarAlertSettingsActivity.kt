@@ -159,6 +159,19 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         toolbar.setNavigationOnClickListener { finish() }
         setupControls()
         loadSettings()
+        if (intent.getBooleanExtra(EXTRA_SCROLL_TO_MAP, false)) {
+            spMapProviderMode.post {
+                val scroll = findViewById<android.widget.ScrollView>(R.id.radarSettingsScroll)
+                val target = IntArray(2)
+                val root = IntArray(2)
+                spMapProviderMode.getLocationOnScreen(target)
+                scroll.getLocationOnScreen(root)
+                val statusBar = resources.getIdentifier("status_bar_height", "dimen", "android")
+                    .takeIf { it > 0 }?.let { resources.getDimensionPixelSize(it) } ?: 0
+                val gap = (8 * resources.displayMetrics.density).toInt()
+                scroll.smoothScrollBy(0, target[1] - root[1] - statusBar - gap)
+            }
+        }
     }
 
     override fun onResume() {
@@ -866,4 +879,8 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
             .show()
     }
 
+
+    companion object {
+        const val EXTRA_SCROLL_TO_MAP = "scroll_to_map"
+    }
 }

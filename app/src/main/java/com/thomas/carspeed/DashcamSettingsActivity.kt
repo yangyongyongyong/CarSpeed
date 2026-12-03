@@ -170,7 +170,26 @@ class DashcamSettingsActivity : AppCompatActivity() {
         loadSettings()
         setupCheckBoxes()
         setupStorageAndZoomControls()
+        if (intent.getBooleanExtra(EXTRA_SCROLL_TO_TRIGGERS, false)) {
+            getSharedPreferences(MainActivity.PREF_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_SECTION_TRIGGER, true)
+                .apply()
+        }
         setupCollapsibleSections()
+        if (intent.getBooleanExtra(EXTRA_SCROLL_TO_TRIGGERS, false)) {
+            sectionTriggerHeader.post {
+                val scroll = findViewById<android.widget.ScrollView>(R.id.settingsScroll)
+                val target = IntArray(2)
+                val root = IntArray(2)
+                sectionTriggerHeader.getLocationOnScreen(target)
+                scroll.getLocationOnScreen(root)
+                val statusBar = resources.getIdentifier("status_bar_height", "dimen", "android")
+                    .takeIf { it > 0 }?.let { resources.getDimensionPixelSize(it) } ?: 0
+                val gap = (8 * resources.displayMetrics.density).toInt()
+                scroll.smoothScrollBy(0, target[1] - root[1] - statusBar - gap)
+            }
+        }
     }
 
     private fun setupCheckBoxes() {
@@ -733,6 +752,7 @@ class DashcamSettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_SCROLL_TO_TRIGGERS = "scroll_to_triggers"
         private const val PREF_SECTION_VIDEO = "dashcam_settings_section_video"
         private const val PREF_SECTION_TRIGGER = "dashcam_settings_section_trigger"
         private const val PREF_SECTION_PLATE_RECOGNITION = "dashcam_settings_section_plate_recognition"

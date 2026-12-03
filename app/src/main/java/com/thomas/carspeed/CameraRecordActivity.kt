@@ -218,7 +218,7 @@ class CameraRecordActivity : AppCompatActivity() {
         btnPhotos.setOnClickListener { startActivity(Intent(this, PhotoGalleryActivity::class.java)) }
         btnSettings.setOnClickListener { startActivity(Intent(this, DashcamSettingsActivity::class.java)) }
         btnHistory.setOnClickListener { startActivity(Intent(this, HistoryActivity::class.java)) }
-        btnStatus.setOnClickListener { startActivity(Intent(this, StatusActivity::class.java)) }
+        btnStatus.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
         btnHomeSystem.setOnClickListener { startActivity(Intent(this, StatusActivity::class.java)) }
         btnHud.setOnClickListener { startActivity(Intent(this, SpeedHudActivity::class.java)) }
         btnRadar.setOnClickListener { startActivity(Intent(this, RadarAlertSettingsActivity::class.java)) }
