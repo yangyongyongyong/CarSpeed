@@ -216,6 +216,7 @@ object AppUpdateManager {
             val msg = error.message?.takeIf { it.isNotBlank() } ?: "检查更新失败"
             setStatus(app, msg)
             Log.w(TAG, msg, error)
+            AppDiagnosticLog.log(app, "Update", msg, error)
         } finally {
             checking = false
             downloading = false

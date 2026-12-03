@@ -74,6 +74,7 @@ class RadarQueryActivity : AppCompatActivity() {
             biasLatitude = bias?.latitude,
             biasLongitude = bias?.longitude,
             onError = { message ->
+                AppDiagnosticLog.log(this, "RadarQuery", "suggest error: $message")
                 if (!isDestroyed) showSuggestionHint(message)
             }
         ) { places ->
@@ -90,6 +91,7 @@ class RadarQueryActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppDiagnosticLog.log(this, "RadarQuery", "onCreate start")
         PrivacyConsent.applyToSdk(this)
         MapProviderSettings.applyAmapKey(this)
         placeSuggest = PlaceSuggest(this)
@@ -155,7 +157,8 @@ class RadarQueryActivity : AppCompatActivity() {
             if (isDestroyed) return@post
             etEnd.requestFocus()
         }
-        useCurrentLocation(forActiveField = false)
+        runCatching { useCurrentLocation(forActiveField = false) }
+            .onFailure { AppDiagnosticLog.log(this, "RadarQuery", "initial location failed", it) }
     }
 
     /**
@@ -759,6 +762,7 @@ class RadarQueryActivity : AppCompatActivity() {
                 renderSelection()
             },
             onError = { error ->
+                AppDiagnosticLog.log(this, "RadarQuery", "route calculate error: $error")
                 if (isDestroyed) return@calculate
                 btnQuery.isEnabled = true
                 btnQuery.setText(R.string.radar_query_action)

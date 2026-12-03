@@ -24,35 +24,7 @@
             app:title="@string/status_check_title"
             app:titleTextColor="@color/text_primary" />
 
-        <com.google.android.material.card.MaterialCardView
-            style="@style/Widget.CarSpeed.Card"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/status_check_subtitle"
-                    android:textAppearance="@style/TextAppearance.CarSpeed.SectionTitle" />
-
-                <TextView
-                    android:id="@+id/tvSummary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-                <include layout="@layout/include_status_row" />
-
+        <!-- 1. 应用版本与自动更新（置顶，不再藏在权限列表底部） -->
         <com.google.android.material.card.MaterialCardView
             style="@style/Widget.CarSpeed.Card"
             android:layout_width="match_parent"
@@ -88,12 +60,124 @@
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnUpdateAction"
-                    style="@style/Widget.CarSpeed.Button.Tonal"
+                    style="@style/Widget.CarSpeed.Button"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:text="@string/update_check_now" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
+
+        <!-- 2. 日志诊断与问题上报 -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.CarSpeed.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/diag_section_title"
+                    android:textAppearance="@style/TextAppearance.CarSpeed.SectionTitle" />
+
+                <TextView
+                    android:id="@+id/tvDiagSummary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDiagView"
+                        style="@style/Widget.CarSpeed.Button.Tonal"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/diag_view_logs" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnDiagCopy"
+                        style="@style/Widget.CarSpeed.Button.Tonal"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="@string/diag_copy_report" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDiagShare"
+                    style="@style/Widget.CarSpeed.Button.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/diag_share_report" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDiagClear"
+                    style="@style/Widget.CarSpeed.Button.Text.Danger"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/diag_clear_logs" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- 3. 运行权限与后台保活（全绿时自动收起，有缺失时自动展开） -->
+        <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.CarSpeed.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/status_check_subtitle"
+                    android:textAppearance="@style/TextAppearance.CarSpeed.SectionTitle" />
+
+                <TextView
+                    android:id="@+id/tvSummary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTogglePermissions"
+                    style="@style/Widget.CarSpeed.Button.Text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/status_permissions_expand" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <FrameLayout
+            android:id="@+id/permissionsContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <include layout="@layout/include_status_row" />
+        </FrameLayout>
     </LinearLayout>
 </ScrollView>

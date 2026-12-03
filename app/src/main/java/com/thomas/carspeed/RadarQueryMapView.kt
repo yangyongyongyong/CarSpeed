@@ -33,7 +33,9 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : FrameLayout(context, attrs) {
-    private val mapView = TextureMapView(context)
+    private val mapView: TextureMapView? = runCatching { TextureMapView(context) }
+        .onFailure { AppDiagnosticLog.log(context, "RadarMap", "TextureMapView init failed", it) }
+        .getOrNull()
     private val aMap: AMap?
     private val routeLines = mutableListOf<Polyline>()
     /** 高德的 Polyline 不能带自定义数据，路线 id 只能存在外面。 */
@@ -64,9 +66,23 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     var onPoiPicked: ((PickedPoi) -> Unit)? = null
 
     init {
-        mapView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        runCatching { mapView.onCreate(null as Bundle?) }
-        addView(mapView)
+        val activeMapView = mapView
+        if (activeMapView != null) {
+            activeMapView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            runCatching { activeMapView.onCreate(null as Bundle?) }
+                .onFailure { AppDiagnosticLog.log(context, "RadarMap", "mapView.onCreate failed", it) }
+            addView(activeMapView)
+        } else {
+            addView(
+                android.widget.TextView(context).apply {
+                    text = "地图组件加载失败，可继续输入地址或点击“更新与诊断”导出日志"
+                    gravity = Gravity.CENTER
+                    setPadding(dp(20), dp(20), dp(20), dp(20))
+                    setTextColor(Color.rgb(92, 108, 132))
+                },
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            )
+        }
         // 定位按钮要压在地图上，所以先建控件再加进这个 FrameLayout。
         locateButton = LocationLocateButton(context).apply {
             setOnClickListener { recenterOnMe() }
@@ -87,7 +103,9 @@ internal class RadarQueryMapView @JvmOverloads constructor(
                 topMargin = dp(12)
             }
         )
-        aMap = runCatching { mapView.map }.getOrNull()
+        aMap = runCatching { activeMapView?.map }
+            .onFailure { AppDiagnosticLog.log(context, "RadarMap", "mapView.map failed", it) }
+            .getOrNull()
         aMap?.apply {
             runCatching { showBuildings(true) }
             // 默认是关的：不开的话点小区名、楼名根本不会回调，点了像没反应。
@@ -392,8 +410,10 @@ internal class RadarQueryMapView @JvmOverloads constructor(
     }
 
     private fun refreshScaleBar() {
-        val metersPerPixel = runCatching { aMap?.scalePerPixel ?: 0f }.getOrDefault(0f)
-        scaleBarView.updateScale(metersPerPixel)
+        scaleBarView.post {
+            val metersPerPixel = runCatching { aMap?.scalePerPixel ?: 0f }.getOrDefault(0f)
+            scaleBarView.updateScale(metersPerPixel)
+        }
     }
 
     private fun clearStretchBadgeIcon(label: String): BitmapDescriptor {
@@ -476,32 +496,33 @@ internal class RadarQueryMapView @JvmOverloads constructor(
         return icon
     }
 
-    private var hostResumed = true
+    private var hostResumed = false
 
     fun onHostResume() {
         if (hostResumed) return
         hostResumed = true
-        if (isAttachedToWindow) runCatching { mapView.onResume() }
+        if (isAttachedToWindow) runCatching { mapView?.onResume() }
     }
 
     fun onHostPause() {
         if (!hostResumed) return
         hostResumed = false
-        if (isAttachedToWindow) runCatching { mapView.onPause() }
+        if (isAttachedToWindow) runCatching { mapView?.onPause() }
     }
 
     fun onHostLowMemory() {
-        runCatching { mapView.onLowMemory() }
+        runCatching { mapView?.onLowMemory() }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (hostResumed) mapView.onResume()
+        if (hostResumed) runCatching { mapView?.onResume() }
     }
 
     override fun onDetachedFromWindow() {
-        runCatching { mapView.onPause() }
-        runCatching { mapView.onDestroy() }
+        hostResumed = false
+        runCatching { mapView?.onPause() }
+        runCatching { mapView?.onDestroy() }
         super.onDetachedFromWindow()
     }
 

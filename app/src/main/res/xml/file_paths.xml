@@ -6,6 +6,9 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <cache-path
+        name="diagnostics"
+        path="diagnostics/" />
     <external-files-path
         name="photos"
         path="Pictures/CarSpeed/" />

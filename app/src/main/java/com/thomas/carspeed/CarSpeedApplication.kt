@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class CarSpeedApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppDiagnosticLog.installUncaughtHandler(this)
         PrivacyConsent.applyToSdk(this)
         MapProviderSettings.applyAmapKey(this)
         OfflineMapUpdateWorker.enqueue(this)

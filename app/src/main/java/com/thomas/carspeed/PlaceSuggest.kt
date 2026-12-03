@@ -308,6 +308,7 @@ internal class PlaceSuggest(context: Context) {
             } else if (fallbackBaidu) {
                 suggestBaidu(id, keyword, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
             } else {
+                AppDiagnosticLog.log(appContext, "PlaceSuggest", "AMap Inputtips code=$code keyword=$keyword")
                 deliverError(id, formatAmapError(code), onError)
             }
         }
@@ -315,6 +316,7 @@ internal class PlaceSuggest(context: Context) {
             if (fallbackBaidu) {
                 suggestBaidu(id, keyword, config, biasLatitude, biasLongitude, fallbackAmap = false, onError, onResult)
             } else {
+                AppDiagnosticLog.log(appContext, "PlaceSuggest", "Inputtips init exception", it)
                 deliverError(id, "高德输入提示初始化失败，请检查隐私协议与 Key", onError)
             }
         }

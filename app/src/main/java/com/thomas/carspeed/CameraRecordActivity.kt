@@ -74,6 +74,7 @@ class CameraRecordActivity : AppCompatActivity() {
     private lateinit var btnRadar: Button
     private lateinit var btnTrack: Button
     private lateinit var btnRadarQuery: Button
+    private lateinit var btnHomeSystem: com.google.android.material.button.MaterialButton
 
     private var idlePreviewProvider: ProcessCameraProvider? = null
     private var idleCamera: Camera? = null
@@ -207,6 +208,7 @@ class CameraRecordActivity : AppCompatActivity() {
         btnRadar = findViewById(R.id.btnOpenRadar)
         btnTrack = findViewById(R.id.btnOpenTrack)
         btnRadarQuery = findViewById(R.id.btnOpenRadarQuery)
+        btnHomeSystem = findViewById(R.id.btnHomeSystem)
 
         toolbar.setNavigationOnClickListener { finish() }
         previewView.setOnClickListener { startActivity(Intent(this, CameraFullscreenActivity::class.java)) }
@@ -217,6 +219,7 @@ class CameraRecordActivity : AppCompatActivity() {
         btnSettings.setOnClickListener { startActivity(Intent(this, DashcamSettingsActivity::class.java)) }
         btnHistory.setOnClickListener { startActivity(Intent(this, HistoryActivity::class.java)) }
         btnStatus.setOnClickListener { startActivity(Intent(this, StatusActivity::class.java)) }
+        btnHomeSystem.setOnClickListener { startActivity(Intent(this, StatusActivity::class.java)) }
         btnHud.setOnClickListener { startActivity(Intent(this, SpeedHudActivity::class.java)) }
         btnRadar.setOnClickListener { startActivity(Intent(this, RadarAlertSettingsActivity::class.java)) }
         btnTrack.setOnClickListener { startActivity(Intent(this, TrackRecordingSettingsActivity::class.java)) }
@@ -225,6 +228,7 @@ class CameraRecordActivity : AppCompatActivity() {
         setupRecordingPreviewSurface()
 
         updatePreviewOverlay()
+        syncHomeSystemPill()
         // 用户同意隐私协议之前不申请权限、不启动定位和高德相关服务。
         PrivacyConsent.ensure(this) {
             privacyAgreed = true
@@ -625,7 +629,40 @@ class CameraRecordActivity : AppCompatActivity() {
             refreshVoiceRecognition()
         }
         lastRecordingUiState = activeRecordingUiState
+        syncHomeSystemPill()
     }
+
+    private fun syncHomeSystemPill() {
+        val snap = AppUpdateManager.snapshot(this)
+        val hasCrash = AppDiagnosticLog.hasCrashLog(this)
+        when {
+            snap.updateReady -> {
+                btnHomeSystem.text = getString(R.string.home_system_pill_update, snap.downloadedVersionName)
+                btnHomeSystem.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, R.color.brand_blue)
+                )
+                btnHomeSystem.setTextColor(ContextCompat.getColor(this, R.color.white))
+            }
+            hasCrash -> {
+                btnHomeSystem.text = getString(R.string.home_system_pill_crash)
+                btnHomeSystem.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, R.color.text_danger)
+                )
+                btnHomeSystem.setTextColor(ContextCompat.getColor(this, R.color.white))
+            }
+            else -> {
+                btnHomeSystem.text = getString(
+                    R.string.home_system_pill_version,
+                    AppUpdateManager.installedVersionName(this)
+                )
+                btnHomeSystem.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, R.color.surface_secondary)
+                )
+                btnHomeSystem.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            }
+        }
+    }
+
 
     /**
      * 状态行只在真出问题时出现。正常情况下这一行整块隐藏，

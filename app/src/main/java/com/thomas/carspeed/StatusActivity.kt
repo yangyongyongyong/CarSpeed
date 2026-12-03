@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
@@ -45,6 +46,14 @@ class StatusActivity : AppCompatActivity() {
     private lateinit var tvUpdateStatus: TextView
     private lateinit var cbAutoUpdate: CheckBox
     private lateinit var btnUpdateAction: Button
+    private lateinit var tvDiagSummary: TextView
+    private lateinit var btnDiagView: Button
+    private lateinit var btnDiagCopy: Button
+    private lateinit var btnDiagShare: Button
+    private lateinit var btnDiagClear: Button
+    private lateinit var btnTogglePermissions: Button
+    private lateinit var permissionsContainer: View
+    private var permissionsExpanded: Boolean? = null
     private val updateHandler = Handler(Looper.getMainLooper())
     private var updatingAutoCheck = false
     private val updateRefresh = object : Runnable {
@@ -105,6 +114,13 @@ class StatusActivity : AppCompatActivity() {
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
         cbAutoUpdate = findViewById(R.id.cbAutoUpdate)
         btnUpdateAction = findViewById(R.id.btnUpdateAction)
+        tvDiagSummary = findViewById(R.id.tvDiagSummary)
+        btnDiagView = findViewById(R.id.btnDiagView)
+        btnDiagCopy = findViewById(R.id.btnDiagCopy)
+        btnDiagShare = findViewById(R.id.btnDiagShare)
+        btnDiagClear = findViewById(R.id.btnDiagClear)
+        btnTogglePermissions = findViewById(R.id.btnTogglePermissions)
+        permissionsContainer = findViewById(R.id.permissionsContainer)
 
         toolbar.setNavigationOnClickListener { finish() }
 
@@ -160,12 +176,18 @@ class StatusActivity : AppCompatActivity() {
             openBatteryOptimizationSettings()
         }
         setupUpdateControls()
+        setupDiagControls()
+        btnTogglePermissions.setOnClickListener {
+            permissionsExpanded = !(permissionsExpanded ?: true)
+            applyPermissionsCollapseState()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         render()
         renderUpdate()
+        renderDiagnostics()
         updateHandler.removeCallbacks(updateRefresh)
         updateHandler.postDelayed(updateRefresh, 1_000L)
     }
@@ -175,6 +197,67 @@ class StatusActivity : AppCompatActivity() {
         super.onPause()
     }
 
+
+
+    private fun setupDiagControls() {
+        btnDiagView.setOnClickListener {
+            val report = AppDiagnosticLog.buildReport(this)
+            val scroll = android.widget.ScrollView(this).apply {
+                val tv = TextView(this@StatusActivity).apply {
+                    text = report
+                    textSize = 12f
+                    setPadding(32, 24, 32, 24)
+                    setTextIsSelectable(true)
+                }
+                addView(tv)
+            }
+            AlertDialog.Builder(this)
+                .setTitle(R.string.diag_dialog_title)
+                .setView(scroll)
+                .setPositiveButton(R.string.diag_copy_report) { _, _ ->
+                    if (AppDiagnosticLog.copyReportToClipboard(this)) {
+                        Toast.makeText(this, R.string.diag_copied, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNeutralButton(R.string.diag_share_report) { _, _ ->
+                    shareDiagnostics()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+        btnDiagCopy.setOnClickListener {
+            if (AppDiagnosticLog.copyReportToClipboard(this)) {
+                Toast.makeText(this, R.string.diag_copied, Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnDiagShare.setOnClickListener { shareDiagnostics() }
+        btnDiagClear.setOnClickListener {
+            AppDiagnosticLog.clearLogs(this)
+            renderDiagnostics()
+            Toast.makeText(this, R.string.diag_cleared, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun shareDiagnostics() {
+        val intent = AppDiagnosticLog.shareReportFile(this)
+        if (intent == null) {
+            Toast.makeText(this, R.string.diag_share_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        tryStartActivity(Intent.createChooser(intent, getString(R.string.diag_share_title)))
+    }
+
+    private fun renderDiagnostics() {
+        tvDiagSummary.text = AppDiagnosticLog.summary(this)
+    }
+
+    private fun applyPermissionsCollapseState() {
+        val expanded = permissionsExpanded ?: true
+        permissionsContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        btnTogglePermissions.setText(
+            if (expanded) R.string.status_permissions_collapse else R.string.status_permissions_expand
+        )
+    }
 
     private fun setupUpdateControls() {
         cbAutoUpdate.setOnCheckedChangeListener { _, checked ->
@@ -223,6 +306,10 @@ class StatusActivity : AppCompatActivity() {
         val batteryOk = isIgnoringBatteryOptimizations()
 
         val mustHaveOk = locationOk && cameraOk && microphoneOk && overlayOk && notificationOk && gpsOk && batteryOk
+        if (permissionsExpanded == null) {
+            permissionsExpanded = !mustHaveOk
+        }
+        applyPermissionsCollapseState()
         tvSummary.text = if (mustHaveOk) {
             getString(R.string.status_summary_ready)
         } else {

@@ -474,8 +474,8 @@
     <string name="notif_action_history">记录</string>
     <string name="notif_action_stop">停止</string>
     <string name="notif_action_exit_background">退出后台</string>
-    <string name="status_check_title">状态检查</string>
-    <string name="status_check_subtitle">启动前检查</string>
+    <string name="status_check_title">更新与诊断</string>
+    <string name="status_check_subtitle">运行权限与后台保活</string>
     <string name="status_summary_ready">关键权限和后台运行设置已就绪，可以稳定使用行车录像和 HUD。</string>
     <string name="status_summary_need_fix">还有项目需要处理。定位、通知和电池优化会直接影响后台录像稳定性。</string>
     <string name="status_location_title">定位权限</string>
@@ -575,4 +575,19 @@
     <string name="update_notif_channel">应用更新</string>
     <string name="update_notif_title">发现 CarSpeed 新版本 v%1$s</string>
     <string name="update_notif_text">构建 %1$d 已下载并校验通过，点按进入安装。</string>
+    <string name="home_system_pill_version">v%1$s</string>
+    <string name="home_system_pill_update">更新 v%1$s</string>
+    <string name="home_system_pill_crash">异常日志</string>
+    <string name="diag_section_title">日志诊断与问题上报</string>
+    <string name="diag_view_logs">查看日志</string>
+    <string name="diag_copy_report">复制报告</string>
+    <string name="diag_share_report">导出并上报日志</string>
+    <string name="diag_clear_logs">清空日志</string>
+    <string name="diag_dialog_title">诊断报告预览</string>
+    <string name="diag_copied">已复制完整诊断报告到剪贴板</string>
+    <string name="diag_share_title">导出 CarSpeed 诊断日志</string>
+    <string name="diag_share_failed">导出诊断日志失败</string>
+    <string name="diag_cleared">已清空诊断日志</string>
+    <string name="status_permissions_expand">▶ 展开权限明细</string>
+    <string name="status_permissions_collapse">▼ 收起权限明细</string>
 </resources>
