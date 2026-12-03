@@ -4,7 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import androidx.core.content.FileProvider
 import java.io.File
@@ -30,7 +33,7 @@ object AppDiagnosticLog {
     private const val CRASH_FILE = "last_crash.txt"
     private const val EVENTS_FILE = "app_events.log"
     private const val MAX_EVENTS_BYTES = 256 * 1024L
-    private const val MAX_EXPORT_TAIL_LINES = 120
+    private const val MAX_EXPORT_TAIL_LINES = 200
 
     private val lock = Any()
     @Volatile private var handlerInstalled = false
@@ -55,6 +58,7 @@ object AppDiagnosticLog {
         val appContext = context?.applicationContext ?: return
         val line = buildString {
             append(timestamp())
+            append(" pid=").append(Process.myPid())
             append(" [").append(tag).append("] ")
             append(message)
             if (error != null) {
@@ -125,6 +129,7 @@ object AppDiagnosticLog {
         val radarState = RadarAlertController.currentState()
         val planned = PlannedRouteStore.load(app)
         val crashText = readLastCrash(app)
+        val exitHistory = readProcessExitHistory(app)
         val eventsTail = readEventsTail(app, MAX_EXPORT_TAIL_LINES)
         val radarTraceTail = readRadarTraceTail(app, 30)
 
@@ -145,6 +150,7 @@ object AppDiagnosticLog {
             plannedRouteSummary = planned?.let { "${it.endName} (${it.routes.size}条路线)" } ?: "无",
             updateStatus = updateSnap.status.replace('\n', ' '),
             lastCrash = crashText,
+            exitHistory = exitHistory,
             recentEvents = eventsTail,
             radarTraceTail = radarTraceTail
         )
@@ -167,6 +173,7 @@ object AppDiagnosticLog {
         plannedRouteSummary: String,
         updateStatus: String,
         lastCrash: String,
+        exitHistory: String = "",
         recentEvents: List<String>,
         radarTraceTail: List<String>
     ): String {
@@ -187,6 +194,11 @@ object AppDiagnosticLog {
             appendLine()
             appendLine("--- 最近崩溃记录 ---")
             appendLine(lastCrash.ifBlank { "（无）" })
+            if (exitHistory.isNotBlank()) {
+                appendLine()
+                appendLine("--- 系统进程退出记录 (ApplicationExitInfo) ---")
+                appendLine(exitHistory)
+            }
             appendLine()
             appendLine("--- 最近事件日志（最多 $MAX_EXPORT_TAIL_LINES 行） ---")
             if (recentEvents.isEmpty()) appendLine("（无）") else recentEvents.forEach { appendLine(it) }
@@ -230,6 +242,7 @@ object AppDiagnosticLog {
         val sha1 = MapProviderSettings.appSigningSha1(app) ?: "未知"
         val report = buildReport(app)
         val crash = readLastCrash(app)
+        val exitTraces = readProcessExitTraces(app)
         val eventsFile = File(diagDir(app), EVENTS_FILE)
         val eventsText = if (eventsFile.isFile) {
             runCatching { eventsFile.readText(Charsets.UTF_8) }.getOrDefault("")
@@ -269,6 +282,7 @@ object AppDiagnosticLog {
             writeZipEntry(zos, "build_info.txt", buildInfo)
             writeZipEntry(zos, "diagnostics_report.txt", report)
             if (crash.isNotBlank()) writeZipEntry(zos, "last_crash.txt", crash)
+            if (exitTraces.isNotBlank()) writeZipEntry(zos, "exit_traces.txt", exitTraces)
             if (eventsText.isNotBlank()) writeZipEntry(zos, "app_events.log", eventsText)
             if (radarText.isNotBlank()) writeZipEntry(zos, "radar_alert_log.txt", radarText)
         }
@@ -286,6 +300,65 @@ object AppDiagnosticLog {
             File(diagDir(app), CRASH_FILE).delete()
             File(diagDir(app), EVENTS_FILE).delete()
         }
+    }
+
+    private fun readProcessExitHistory(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        return runCatching {
+            val am = context.getSystemService(ActivityManager::class.java) ?: return@runCatching ""
+            val list = am.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+            if (list.isEmpty()) return@runCatching "（无历史退出记录）"
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            list.joinToString("\n") { info ->
+                val time = fmt.format(Date(info.timestamp))
+                val reason = exitReasonName(info.reason)
+                val desc = info.description?.replace('\n', ' ')?.take(200).orEmpty()
+                "$time pid=${info.pid} reason=$reason(${info.reason}) status=${info.status} importance=${info.importance} desc=$desc"
+            }
+        }.getOrDefault("")
+    }
+
+    private fun readProcessExitTraces(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        return runCatching {
+            val am = context.getSystemService(ActivityManager::class.java) ?: return@runCatching ""
+            val list = am.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            buildString {
+                list.forEach { info ->
+                    val time = fmt.format(Date(info.timestamp))
+                    appendLine("=== $time pid=${info.pid} reason=${exitReasonName(info.reason)}(${info.reason}) status=${info.status} ===")
+                    if (!info.description.isNullOrBlank()) appendLine("desc=${info.description}")
+                    val trace = runCatching {
+                        info.traceInputStream?.use { stream ->
+                            val buf = ByteArray(24 * 1024)
+                            val read = stream.read(buf)
+                            if (read > 0) String(buf, 0, read, Charsets.UTF_8) else ""
+                        }.orEmpty()
+                    }.getOrDefault("")
+                    if (trace.isNotBlank()) appendLine(trace)
+                    appendLine()
+                }
+            }.trim()
+        }.getOrDefault("")
+    }
+
+    private fun exitReasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_UNKNOWN -> "UNKNOWN"
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_CRASH -> "CRASH"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INIT_FAILURE"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+        ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+        ApplicationExitInfo.REASON_OTHER -> "OTHER"
+        else -> "CODE_$reason"
     }
 
     private fun readEventsTail(context: Context, maxLines: Int): List<String> {

@@ -37,8 +37,8 @@ android {
         applicationId = "com.thomas.carspeed"
         minSdk = 26
         targetSdk = 36
-        versionCode = 155
-        versionName = "1.5.21"
+        versionCode = 156
+        versionName = "1.5.22"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey

@@ -10,6 +10,7 @@ class CarSpeedApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppDiagnosticLog.installUncaughtHandler(this)
+        AppDiagnosticLog.log(this, "App", "onCreate v${'$'}{AppUpdateManager.installedVersionName(this)}(${'$'}{AppUpdateManager.installedVersionCode(this)})")
         PrivacyConsent.applyToSdk(this)
         MapProviderSettings.applyAmapKey(this)
         OfflineMapUpdateWorker.enqueue(this)
@@ -17,20 +18,39 @@ class CarSpeedApplication : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 keepScreenOnIfDriving(activity)
+                logLifecycle(activity, "created")
             }
 
             override fun onActivityResumed(activity: Activity) {
                 visibleActivities.incrementAndGet()
+                logLifecycle(activity, "resumed")
             }
 
-            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                logLifecycle(activity, "started")
+            }
+
             override fun onActivityPaused(activity: Activity) {
                 visibleActivities.decrementAndGet()
+                logLifecycle(activity, "paused")
             }
-            override fun onActivityStopped(activity: Activity) = Unit
+
+            override fun onActivityStopped(activity: Activity) {
+                logLifecycle(activity, "stopped")
+            }
+
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
+
+            override fun onActivityDestroyed(activity: Activity) {
+                logLifecycle(activity, "destroyed")
+            }
         })
+    }
+
+    private fun logLifecycle(activity: Activity, event: String) {
+        if (activity is CameraRecordActivity || activity is RadarQueryActivity) {
+            AppDiagnosticLog.log(this, "Lifecycle", "${'$'}{activity.javaClass.simpleName}.${'$'}event finishing=${'$'}{activity.isFinishing}")
+        }
     }
 
     private fun keepScreenOnIfDriving(activity: Activity) {

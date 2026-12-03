@@ -492,6 +492,7 @@ class RadarQueryActivity : AppCompatActivity() {
 
     private fun deliverFix(location: Location) {
         if (isFinishing || isDestroyed) return
+        AppDiagnosticLog.log(this, "RadarQuery", "deliverFix provider=${'$'}{location.provider}")
         runCatching {
         val tip = placeFrom(location)
         if (routes.isEmpty()) {
@@ -745,6 +746,7 @@ class RadarQueryActivity : AppCompatActivity() {
     }
 
     private fun queryRoutes() {
+        AppDiagnosticLog.log(this, "RadarQuery", "queryRoutes click start=${startPlace != null} end=${endPlace != null}")
         val start = startPlace
         val end = endPlace
         if (start == null || end == null) {

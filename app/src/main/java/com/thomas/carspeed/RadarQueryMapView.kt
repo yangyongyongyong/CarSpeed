@@ -130,6 +130,7 @@ internal class RadarQueryMapView @JvmOverloads constructor(
                 }
             })
             setOnMapLoadedListener {
+                AppDiagnosticLog.log(context, "RadarMap", "onMapLoaded")
                 runCatching {
                     refreshScaleBar()
                     if (!followMe || routeLines.isNotEmpty()) return@setOnMapLoadedListener
@@ -536,7 +537,11 @@ internal class RadarQueryMapView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (hostResumed) runCatching { mapView?.onResume() }
+        AppDiagnosticLog.log(context, "RadarMap", "onAttachedToWindow hostResumed=${'$'}hostResumed hasMap=${'$'}{aMap != null}")
+        if (hostResumed) {
+            runCatching { mapView?.onResume() }
+                .onFailure { AppDiagnosticLog.log(context, "RadarMap", "mapView.onResume failed", it) }
+        }
     }
 
     override fun onDetachedFromWindow() {
