@@ -64,6 +64,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
+                        android:id="@+id/tvRecordingSummary"
                         android:text="@string/settings_group_recording_subtitle"
                         android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
                 </LinearLayout>
@@ -111,6 +112,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
+                        android:id="@+id/tvTriggersSummary"
                         android:text="@string/settings_group_triggers_subtitle"
                         android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
                 </LinearLayout>
@@ -158,6 +160,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
+                        android:id="@+id/tvRadarSummary"
                         android:text="@string/settings_group_radar_subtitle"
                         android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
                 </LinearLayout>
@@ -205,6 +208,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
+                        android:id="@+id/tvMapsSummary"
                         android:text="@string/settings_group_maps_subtitle"
                         android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
                 </LinearLayout>
@@ -252,6 +256,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
+                        android:id="@+id/tvSystemSummary"
                         android:text="@string/settings_group_system_subtitle"
                         android:textAppearance="@style/TextAppearance.CarSpeed.Body" />
                 </LinearLayout>
