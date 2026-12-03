@@ -30,6 +30,13 @@ class RadarAlertService : Service(), LocationListener {
     private var lastRoadNotifKey: String? = null
     @Volatile private var networkAvailable = true
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var startMode = RadarStartMode.ALWAYS
+    private var radarEngineActive = false
+    private var triggerState = RadarTriggerRules.State()
+    private var bluetoothConnected = false
+    private var bluetoothQueryInFlight = false
+    private var lastBluetoothQueryAtMs = 0L
+    private var lastSpeedKmh = Float.NaN
 
     override fun onCreate() {
         super.onCreate()
@@ -63,6 +70,7 @@ class RadarAlertService : Service(), LocationListener {
         unregisterNetworkCallback()
         stopAttitudeWatch()
         stopLocationWatch()
+        radarEngineActive = false
         RadarAlertController.stop()
         super.onDestroy()
     }
@@ -77,9 +85,13 @@ class RadarAlertService : Service(), LocationListener {
             location.bearing.takeIf { location.hasBearing() }
         )
         val speedKmh = if (location.hasSpeed()) SpeedRules.toKmhClamped(location.speed) else 0f
+        lastSpeedKmh = if (location.hasSpeed()) speedKmh else Float.NaN
         if (location.hasSpeed()) {
-            RadarAlertController.updateSpeed(speedKmh)
+            if (radarEngineActive) RadarAlertController.updateSpeed(speedKmh)
             RoadLayerEngine.onSpeed(now, speedKmh)
+        }
+        if (startMode == RadarStartMode.BLUETOOTH_AND_SPEED && location.hasSpeed()) {
+            evaluateTrigger(speedKmh)
         }
         RadarAlertController.updateVehicleLocation(
             latitudeWgs84 = location.latitude,
@@ -109,9 +121,112 @@ class RadarAlertService : Service(), LocationListener {
             return false
         }
         registerNetworkCallback()
+        val settings = RadarAlertSettingsStore.load(this)
+        startMode = settings.startMode
         startLocationWatch()
-        RadarAlertController.refresh(this)
+        applyStartMode(settings)
         return true
+    }
+
+    private fun applyStartMode(settings: RadarAlertSettings) {
+        startMode = settings.startMode
+        if (settings.startMode == RadarStartMode.ALWAYS) {
+            radarEngineActive = true
+            triggerState = RadarTriggerRules.State(active = true)
+            bluetoothConnected = true
+            RadarAlertController.refresh(this)
+            updateNotification()
+            return
+        }
+        val triggerSettings = TriggerSettings.load(this)
+        bluetoothConnected = TriggerConnectionState
+            .connectedSelectedAddresses(this, triggerSettings)
+            .isNotEmpty()
+        triggerState = RadarTriggerRules.State(active = radarEngineActive)
+        if (!bluetoothConnected && radarEngineActive) {
+            radarEngineActive = false
+            RadarAlertController.stop()
+        }
+        if (!radarEngineActive) {
+            RadarAlertController.stop()
+        }
+        updateNotification()
+        queryBluetoothState(force = true)
+    }
+
+    private fun queryBluetoothState(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastBluetoothQueryAtMs < BLUETOOTH_QUERY_INTERVAL_MS) return
+        if (bluetoothQueryInFlight) return
+        val triggerSettings = TriggerSettings.load(this)
+        if (triggerSettings.bluetoothAddresses.isEmpty() || !BluetoothDeviceList.hasPermission(this)) {
+            bluetoothConnected = false
+            triggerState = RadarTriggerRules.State(active = radarEngineActive)
+            if (radarEngineActive) {
+                radarEngineActive = false
+                RadarAlertController.stop()
+            }
+            updateNotification()
+            return
+        }
+        bluetoothQueryInFlight = true
+        lastBluetoothQueryAtMs = now
+        BluetoothConnectionInspector.queryConnectedSelectedDevices(
+            context = this,
+            settings = triggerSettings,
+            requireEnabled = false
+        ) { devices ->
+            bluetoothQueryInFlight = false
+            val addresses = devices.mapNotNull { TriggerSettings.normalizeAddress(it.address) }.toSet()
+            TriggerConnectionState.replaceConnectedSelected(this, addresses)
+            bluetoothConnected = addresses.isNotEmpty()
+            evaluateTrigger(lastSpeedKmh)
+            updateNotification()
+        }
+    }
+
+    private fun evaluateTrigger(speedKmh: Float) {
+        if (startMode != RadarStartMode.BLUETOOTH_AND_SPEED) return
+        val settings = RadarAlertSettingsStore.load(this)
+        val result = RadarTriggerRules.evaluate(
+            state = triggerState.copy(active = radarEngineActive),
+            startMode = RadarStartMode.BLUETOOTH_AND_SPEED,
+            bluetoothConnected = bluetoothConnected,
+            speedKmh = speedKmh,
+            nowMs = SystemClock.elapsedRealtime(),
+            startSpeedKmh = settings.triggerStartSpeedKmh,
+            startHoldMs = settings.triggerStartHoldSeconds * 1_000L,
+            stopSpeedKmh = settings.triggerStopSpeedKmh,
+            stopHoldMs = settings.triggerStopHoldSeconds * 1_000L
+        )
+        triggerState = result.state
+        when (result.action) {
+            RadarTriggerRules.Action.START -> {
+                if (!radarEngineActive) {
+                    radarEngineActive = true
+                    RadarAlertController.refresh(this)
+                    updateNotification()
+                }
+            }
+            RadarTriggerRules.Action.STOP -> {
+                if (radarEngineActive) {
+                    radarEngineActive = false
+                    RadarAlertController.stop()
+                    updateNotification()
+                }
+            }
+            RadarTriggerRules.Action.NONE -> Unit
+        }
+        if (SystemClock.elapsedRealtime() - lastBluetoothQueryAtMs >= BLUETOOTH_QUERY_INTERVAL_MS) {
+            val triggerSettings = TriggerSettings.load(this)
+            if (triggerSettings.bluetoothAddresses.isNotEmpty() && BluetoothDeviceList.hasPermission(this)) {
+                queryBluetoothState(force = false)
+            }
+        }
+    }
+
+    private fun updateNotification() {
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification()) }
     }
 
     private fun startAttitudeWatch() {
@@ -234,9 +349,14 @@ class RadarAlertService : Service(), LocationListener {
             Intent(this, RadarAlertService::class.java).apply { action = ACTION_STOP },
             flags
         )
+        val title = if (startMode == RadarStartMode.BLUETOOTH_AND_SPEED && !radarEngineActive) {
+            getString(R.string.radar_notif_title_waiting)
+        } else {
+            getString(R.string.radar_notif_title)
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_map)
-            .setContentTitle(getString(R.string.radar_notif_title))
+            .setContentTitle(title)
             .setContentText(roadNotificationText())
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.notif_action_stop), stopIntent)
@@ -246,6 +366,25 @@ class RadarAlertService : Service(), LocationListener {
     }
 
     private fun roadNotificationText(): String {
+        val settings = RadarAlertSettingsStore.load(this)
+        if (settings.startMode == RadarStartMode.BLUETOOTH_AND_SPEED) {
+            if (!radarEngineActive) {
+                return if (bluetoothConnected) {
+                    getString(R.string.radar_notif_waiting_speed, settings.triggerStartSpeedKmh)
+                } else {
+                    getString(R.string.radar_notif_waiting_bluetooth)
+                }
+            }
+            return if (RadarAlertController.currentState().plannedRouteActive) {
+                getString(
+                    R.string.radar_notif_active_planned_route,
+                    RadarAlertController.currentState().plannedRouteLabel
+                        ?: getString(R.string.radar_planned_route_default_name)
+                )
+            } else {
+                getString(R.string.radar_notif_active_running)
+            }
+        }
         val state = RadarAlertController.currentState()
         if (state.active && state.plannedRouteActive) {
             return getString(
@@ -281,6 +420,7 @@ class RadarAlertService : Service(), LocationListener {
         private const val ACTION_STOP = "com.thomas.carspeed.action.RADAR_ALERT_STOP"
         private const val CHANNEL_ID = "radar_alert_channel"
         private const val NOTIFICATION_ID = 4001
+        private const val BLUETOOTH_QUERY_INTERVAL_MS = 10_000L
 
         fun sync(context: Context) {
             val hasLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==

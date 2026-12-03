@@ -169,6 +169,26 @@
     <string name="radar_clear_stretch_interval_hint">每隔多少秒提醒一次（%1$d–%2$d）</string>
     <string name="radar_clear_stretch_speed_hint">估算用速度 km/h（%1$d–%2$d）</string>
     <string name="radar_alert_helper">独立启动高德智能巡航，收到测速雷达点位后按当前车速估算到达时间并快速语音提醒；不需要开启行车录像，但需要定位、联网和前台通知。</string>
+    <string name="radar_trigger_section_title">自动启动条件</string>
+    <string name="radar_trigger_bluetooth_speed">仅在连接车载蓝牙且车速达到阈值时提醒</string>
+    <string name="radar_trigger_helper">关闭时保持原来的常开模式。开启后，只有连接下面选中的车载蓝牙，并连续达到启动车速，才会启动高德巡航和语音预警；蓝牙断开或连续低速后自动停止预警并继续等待。</string>
+    <string name="radar_trigger_summary">启动：≥ %1$d km/h 持续 %2$d 秒
+停止：蓝牙断开，或 &lt; %3$d km/h 持续 %4$d 秒</string>
+    <string name="radar_trigger_start_speed_title">启动车速</string>
+    <string name="radar_trigger_start_speed_btn">启动车速：%1$d km/h（点击修改）</string>
+    <string name="radar_trigger_choose_bluetooth">选择车载蓝牙</string>
+    <string name="radar_trigger_bluetooth_none">未选择车载蓝牙；点上方按钮选择</string>
+    <string name="radar_trigger_bluetooth_selected">已选车载蓝牙：%1$s</string>
+    <string name="radar_trigger_bluetooth_permission">需要蓝牙权限才能读取已配对设备</string>
+    <string name="radar_trigger_bluetooth_denied">未授予蓝牙权限，无法按车载蓝牙自动启动</string>
+    <string name="radar_trigger_speed_hint">启动车速 km/h（%1$d–%2$d）</string>
+    <string name="radar_notif_title_waiting">测速雷达预警已开启</string>
+    <string name="radar_notif_waiting_bluetooth">等待连接已选车载蓝牙</string>
+    <string name="radar_notif_waiting_speed">已连接车载蓝牙，车速达到 %1$d km/h 后开始雷达预警</string>
+    <string name="radar_notif_active_running">雷达预警已启动 · 正在监听测速电子眼</string>
+    <string name="radar_notif_active_planned_route">雷达预警已启动 · 规划路线：%1$s</string>
+    <string name="radar_trigger_status_waiting_bt">状态：已开启，等待连接车载蓝牙</string>
+    <string name="radar_trigger_status_waiting_speed">状态：已连接车载蓝牙，等待车速达到 %1$d km/h</string>
     <string name="radar_pitch_road_layer">根据上下坡识别高架和隧道</string>
     <string name="radar_pitch_road_layer_helper">平路姿态稳住后，上坡再变平记为高架，下坡再变平记为地面；下坡之后定位变弱记为隧道。关闭后不再用倾角改层级，重叠路段按默认层级预警。默认开启。</string>
     <string name="radar_satellite_tunnel">根据 GPS 卫星数识别隧道</string>

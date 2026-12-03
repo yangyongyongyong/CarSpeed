@@ -3,6 +3,16 @@ package com.thomas.carspeed
 import android.content.Context
 import java.util.Locale
 
+enum class RadarStartMode(val id: String) {
+    ALWAYS("always"),
+    BLUETOOTH_AND_SPEED("bluetooth_speed");
+
+    companion object {
+        fun fromId(id: String?): RadarStartMode =
+            entries.firstOrNull { it.id == id } ?: ALWAYS
+    }
+}
+
 data class RadarAlertSettings(
     val enabled: Boolean,
     val thresholdsSeconds: List<Int>,
@@ -15,7 +25,12 @@ data class RadarAlertSettings(
     val clearStretchEnabled: Boolean = false,
     val clearStretchSpanMeters: Int = RadarClearStretch.DEFAULT_SPAN_METERS,
     val clearStretchIntervalSeconds: Int = RadarClearStretch.DEFAULT_INTERVAL_SECONDS,
-    val clearStretchReferenceSpeedKmh: Int = RadarAlertSettingsStore.DEFAULT_CLEAR_STRETCH_SPEED_KMH
+    val clearStretchReferenceSpeedKmh: Int = RadarAlertSettingsStore.DEFAULT_CLEAR_STRETCH_SPEED_KMH,
+    val startMode: RadarStartMode = RadarStartMode.ALWAYS,
+    val triggerStartSpeedKmh: Int = RadarAlertSettingsStore.DEFAULT_TRIGGER_START_SPEED_KMH,
+    val triggerStartHoldSeconds: Int = RadarAlertSettingsStore.DEFAULT_TRIGGER_START_HOLD_SECONDS,
+    val triggerStopSpeedKmh: Int = RadarAlertSettingsStore.DEFAULT_TRIGGER_STOP_SPEED_KMH,
+    val triggerStopHoldSeconds: Int = RadarAlertSettingsStore.DEFAULT_TRIGGER_STOP_HOLD_SECONDS
 ) {
     val speechRate: Float
         get() = speechRatePercent.coerceIn(
@@ -37,6 +52,11 @@ object RadarAlertSettingsStore {
     const val PREF_RADAR_CLEAR_STRETCH_SPAN_METERS = "radar_clear_stretch_span_meters"
     const val PREF_RADAR_CLEAR_STRETCH_INTERVAL_SECONDS = "radar_clear_stretch_interval_seconds"
     const val PREF_RADAR_CLEAR_STRETCH_SPEED_KMH = "radar_clear_stretch_speed_kmh"
+    const val PREF_RADAR_START_MODE = "radar_start_mode"
+    const val PREF_RADAR_TRIGGER_START_SPEED_KMH = "radar_trigger_start_speed_kmh"
+    const val PREF_RADAR_TRIGGER_START_HOLD_SECONDS = "radar_trigger_start_hold_seconds"
+    const val PREF_RADAR_TRIGGER_STOP_SPEED_KMH = "radar_trigger_stop_speed_kmh"
+    const val PREF_RADAR_TRIGGER_STOP_HOLD_SECONDS = "radar_trigger_stop_hold_seconds"
 
     const val DEFAULT_ENABLED = false
     const val DEFAULT_UNKNOWN_ROAD_LAYER_ELEVATED = true
@@ -47,6 +67,18 @@ object RadarAlertSettingsStore {
     const val DEFAULT_CLEAR_STRETCH_SPEED_KMH = 100
     const val MIN_CLEAR_STRETCH_SPEED_KMH = 20
     const val MAX_CLEAR_STRETCH_SPEED_KMH = 240
+    const val DEFAULT_TRIGGER_START_SPEED_KMH = 10
+    const val MIN_TRIGGER_START_SPEED_KMH = 5
+    const val MAX_TRIGGER_START_SPEED_KMH = 120
+    const val DEFAULT_TRIGGER_START_HOLD_SECONDS = 5
+    const val MIN_TRIGGER_START_HOLD_SECONDS = 1
+    const val MAX_TRIGGER_START_HOLD_SECONDS = 30
+    const val DEFAULT_TRIGGER_STOP_SPEED_KMH = 5
+    const val MIN_TRIGGER_STOP_SPEED_KMH = 0
+    const val MAX_TRIGGER_STOP_SPEED_KMH = 60
+    const val DEFAULT_TRIGGER_STOP_HOLD_SECONDS = 60
+    const val MIN_TRIGGER_STOP_HOLD_SECONDS = 10
+    const val MAX_TRIGGER_STOP_HOLD_SECONDS = 300
     const val DEFAULT_THRESHOLDS_TEXT = "20,10,5"
     const val DEFAULT_LEAD_SECONDS = 2
     const val DEFAULT_SPEECH_RATE_PERCENT = 150
@@ -99,7 +131,24 @@ object RadarAlertSettingsStore {
             clearStretchReferenceSpeedKmh = prefs.getInt(
                 PREF_RADAR_CLEAR_STRETCH_SPEED_KMH,
                 DEFAULT_CLEAR_STRETCH_SPEED_KMH
-            ).coerceIn(MIN_CLEAR_STRETCH_SPEED_KMH, MAX_CLEAR_STRETCH_SPEED_KMH)
+            ).coerceIn(MIN_CLEAR_STRETCH_SPEED_KMH, MAX_CLEAR_STRETCH_SPEED_KMH),
+            startMode = RadarStartMode.fromId(prefs.getString(PREF_RADAR_START_MODE, null)),
+            triggerStartSpeedKmh = prefs.getInt(
+                PREF_RADAR_TRIGGER_START_SPEED_KMH,
+                DEFAULT_TRIGGER_START_SPEED_KMH
+            ).coerceIn(MIN_TRIGGER_START_SPEED_KMH, MAX_TRIGGER_START_SPEED_KMH),
+            triggerStartHoldSeconds = prefs.getInt(
+                PREF_RADAR_TRIGGER_START_HOLD_SECONDS,
+                DEFAULT_TRIGGER_START_HOLD_SECONDS
+            ).coerceIn(MIN_TRIGGER_START_HOLD_SECONDS, MAX_TRIGGER_START_HOLD_SECONDS),
+            triggerStopSpeedKmh = prefs.getInt(
+                PREF_RADAR_TRIGGER_STOP_SPEED_KMH,
+                DEFAULT_TRIGGER_STOP_SPEED_KMH
+            ).coerceIn(MIN_TRIGGER_STOP_SPEED_KMH, MAX_TRIGGER_STOP_SPEED_KMH),
+            triggerStopHoldSeconds = prefs.getInt(
+                PREF_RADAR_TRIGGER_STOP_HOLD_SECONDS,
+                DEFAULT_TRIGGER_STOP_HOLD_SECONDS
+            ).coerceIn(MIN_TRIGGER_STOP_HOLD_SECONDS, MAX_TRIGGER_STOP_HOLD_SECONDS)
         )
     }
 
@@ -128,6 +177,36 @@ object RadarAlertSettingsStore {
             .putInt(
                 PREF_RADAR_CLEAR_STRETCH_SPEED_KMH,
                 referenceSpeedKmh.coerceIn(MIN_CLEAR_STRETCH_SPEED_KMH, MAX_CLEAR_STRETCH_SPEED_KMH)
+            )
+            .apply()
+    }
+
+    fun saveTrigger(
+        context: Context,
+        startMode: RadarStartMode,
+        startSpeedKmh: Int,
+        startHoldSeconds: Int = DEFAULT_TRIGGER_START_HOLD_SECONDS,
+        stopSpeedKmh: Int = DEFAULT_TRIGGER_STOP_SPEED_KMH,
+        stopHoldSeconds: Int = DEFAULT_TRIGGER_STOP_HOLD_SECONDS
+    ) {
+        context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_RADAR_START_MODE, startMode.id)
+            .putInt(
+                PREF_RADAR_TRIGGER_START_SPEED_KMH,
+                startSpeedKmh.coerceIn(MIN_TRIGGER_START_SPEED_KMH, MAX_TRIGGER_START_SPEED_KMH)
+            )
+            .putInt(
+                PREF_RADAR_TRIGGER_START_HOLD_SECONDS,
+                startHoldSeconds.coerceIn(MIN_TRIGGER_START_HOLD_SECONDS, MAX_TRIGGER_START_HOLD_SECONDS)
+            )
+            .putInt(
+                PREF_RADAR_TRIGGER_STOP_SPEED_KMH,
+                stopSpeedKmh.coerceIn(MIN_TRIGGER_STOP_SPEED_KMH, MAX_TRIGGER_STOP_SPEED_KMH)
+            )
+            .putInt(
+                PREF_RADAR_TRIGGER_STOP_HOLD_SECONDS,
+                stopHoldSeconds.coerceIn(MIN_TRIGGER_STOP_HOLD_SECONDS, MAX_TRIGGER_STOP_HOLD_SECONDS)
             )
             .apply()
     }

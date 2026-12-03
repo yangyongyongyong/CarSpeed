@@ -14,10 +14,14 @@ object BluetoothConnectionInspector {
     fun queryConnectedSelectedDevices(
         context: Context,
         settings: AutoTriggerSettings = TriggerSettings.load(context),
+        requireEnabled: Boolean = true,
         callback: (List<PairedBluetoothDevice>) -> Unit
     ) {
         val appContext = context.applicationContext
-        if (!settings.enabled || settings.bluetoothAddresses.isEmpty() || !BluetoothDeviceList.hasPermission(appContext)) {
+        if ((requireEnabled && !settings.enabled) ||
+            settings.bluetoothAddresses.isEmpty() ||
+            !BluetoothDeviceList.hasPermission(appContext)
+        ) {
             callback(emptyList())
             return
         }

@@ -54,6 +54,14 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
     private lateinit var btnBaiduSk: Button
     private lateinit var tvMapCertInfo: TextView
     private lateinit var btnCopyMapCert: Button
+    private lateinit var cbRadarTriggerBluetoothSpeed: CheckBox
+    private lateinit var tvRadarTriggerSummary: TextView
+    private lateinit var btnRadarTriggerStartSpeed: Button
+    private lateinit var btnRadarTriggerBluetooth: Button
+    private lateinit var tvRadarTriggerBluetoothSummary: TextView
+    private var pairedBluetoothDevices: List<PairedBluetoothDevice> = emptyList()
+    private var selectedBluetoothAddresses: MutableSet<String> = mutableSetOf()
+    private var pendingBluetoothTriggerEnable = false
     /** 当前无雷达路段播报配置，改一处就整组写回，避免只改一半。 */
     private var currentClearStretch = RadarClearStretch.Settings()
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -64,6 +72,29 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
             uiHandler.postDelayed(this, 1_000L)
         }
     }
+
+    private val requestBluetoothPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                setupBluetoothDevices()
+                if (selectedBluetoothAddresses.isEmpty()) showBluetoothDevicePicker()
+                if (pendingBluetoothTriggerEnable) {
+                    pendingBluetoothTriggerEnable = false
+                    saveTriggerMode(RadarStartMode.BLUETOOTH_AND_SPEED)
+                    RadarAlertService.sync(this)
+                }
+                renderTriggerSettings()
+            } else {
+                pendingBluetoothTriggerEnable = false
+                updating = true
+                cbRadarTriggerBluetoothSpeed.isChecked = false
+                updating = false
+                saveTriggerMode(RadarStartMode.ALWAYS)
+                RadarAlertService.sync(this)
+                Toast.makeText(this, R.string.radar_trigger_bluetooth_denied, Toast.LENGTH_LONG).show()
+                renderTriggerSettings()
+            }
+        }
 
     private val requestLocationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
@@ -119,6 +150,11 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         btnBaiduSk = findViewById(R.id.btnBaiduSk)
         tvMapCertInfo = findViewById(R.id.tvMapCertInfo)
         btnCopyMapCert = findViewById(R.id.btnCopyMapCert)
+        cbRadarTriggerBluetoothSpeed = findViewById(R.id.cbRadarTriggerBluetoothSpeed)
+        tvRadarTriggerSummary = findViewById(R.id.tvRadarTriggerSummary)
+        btnRadarTriggerStartSpeed = findViewById(R.id.btnRadarTriggerStartSpeed)
+        btnRadarTriggerBluetooth = findViewById(R.id.btnRadarTriggerBluetooth)
+        tvRadarTriggerBluetoothSummary = findViewById(R.id.tvRadarTriggerBluetoothSummary)
 
         toolbar.setNavigationOnClickListener { finish() }
         setupControls()
@@ -127,6 +163,8 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        setupBluetoothDevices()
+        renderTriggerSettings()
         if (RadarAlertSettingsStore.load(this).enabled) RadarAlertService.sync(this)
         uiHandler.removeCallbacks(statusRefresh)
         uiHandler.post(statusRefresh)
@@ -160,6 +198,7 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         }
 
         btnRadarThresholds.setOnClickListener { showRadarThresholdDialog() }
+        setupTriggerControls()
         setupTraceControls()
         setupClearStretchControls()
         setupMapProviderControls()
@@ -275,6 +314,7 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
         renderTraceStatus()
         loadClearStretch()
         renderMapProviderSettings()
+        renderTriggerSettings()
     }
 
     private fun showRadarThresholdDialog() {
@@ -454,6 +494,17 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
             !settings.enabled -> getString(R.string.radar_status_off)
             state.active -> getString(R.string.radar_status_on)
             !hasLocationPermission() -> getString(R.string.radar_status_need_location)
+            settings.startMode == RadarStartMode.BLUETOOTH_AND_SPEED -> {
+                val triggerSettings = TriggerSettings.load(this)
+                val connected = TriggerConnectionState
+                    .connectedSelectedAddresses(this, triggerSettings)
+                    .isNotEmpty()
+                if (connected) {
+                    getString(R.string.radar_trigger_status_waiting_speed, settings.triggerStartSpeedKmh)
+                } else {
+                    getString(R.string.radar_trigger_status_waiting_bt)
+                }
+            }
             else -> getString(R.string.radar_status_waiting)
         }
         tvRoadLayerStatus.text = roadLayerStatusText(settings, state)
@@ -533,6 +584,165 @@ class RadarAlertSettingsActivity : AppCompatActivity() {
 
     private fun hasLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun setupTriggerControls() {
+        cbRadarTriggerBluetoothSpeed.setOnCheckedChangeListener { _, checked ->
+            if (updating) return@setOnCheckedChangeListener
+            if (checked) {
+                if (!BluetoothDeviceList.hasPermission(this)) {
+                    pendingBluetoothTriggerEnable = true
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        requestBluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    } else {
+                        pendingBluetoothTriggerEnable = false
+                        updating = true
+                        cbRadarTriggerBluetoothSpeed.isChecked = false
+                        updating = false
+                        Toast.makeText(this, R.string.radar_trigger_bluetooth_denied, Toast.LENGTH_LONG).show()
+                    }
+                    return@setOnCheckedChangeListener
+                }
+                saveTriggerMode(RadarStartMode.BLUETOOTH_AND_SPEED)
+                if (selectedBluetoothAddresses.isEmpty()) showBluetoothDevicePicker()
+            } else {
+                saveTriggerMode(RadarStartMode.ALWAYS)
+            }
+            RadarAlertService.sync(this)
+            renderTriggerSettings()
+            renderStatus()
+        }
+        btnRadarTriggerStartSpeed.setOnClickListener {
+            val settings = RadarAlertSettingsStore.load(this)
+            askNumber(
+                titleRes = R.string.radar_trigger_start_speed_title,
+                hint = getString(
+                    R.string.radar_trigger_speed_hint,
+                    RadarAlertSettingsStore.MIN_TRIGGER_START_SPEED_KMH,
+                    RadarAlertSettingsStore.MAX_TRIGGER_START_SPEED_KMH
+                ),
+                current = settings.triggerStartSpeedKmh
+            ) { value ->
+                RadarAlertSettingsStore.saveTrigger(
+                    context = this,
+                    startMode = settings.startMode,
+                    startSpeedKmh = value,
+                    startHoldSeconds = settings.triggerStartHoldSeconds,
+                    stopSpeedKmh = settings.triggerStopSpeedKmh,
+                    stopHoldSeconds = settings.triggerStopHoldSeconds
+                )
+                RadarAlertService.sync(this)
+                renderTriggerSettings()
+            }
+        }
+        btnRadarTriggerBluetooth.setOnClickListener { showBluetoothDevicePicker() }
+    }
+
+    private fun saveTriggerMode(mode: RadarStartMode) {
+        val settings = RadarAlertSettingsStore.load(this)
+        RadarAlertSettingsStore.saveTrigger(
+            context = this,
+            startMode = mode,
+            startSpeedKmh = settings.triggerStartSpeedKmh,
+            startHoldSeconds = settings.triggerStartHoldSeconds,
+            stopSpeedKmh = settings.triggerStopSpeedKmh,
+            stopHoldSeconds = settings.triggerStopHoldSeconds
+        )
+    }
+
+    private fun renderTriggerSettings() {
+        val settings = RadarAlertSettingsStore.load(this)
+        updating = true
+        cbRadarTriggerBluetoothSpeed.isChecked = settings.startMode == RadarStartMode.BLUETOOTH_AND_SPEED
+        updating = false
+        tvRadarTriggerSummary.text = getString(
+            R.string.radar_trigger_summary,
+            settings.triggerStartSpeedKmh,
+            settings.triggerStartHoldSeconds,
+            settings.triggerStopSpeedKmh,
+            settings.triggerStopHoldSeconds
+        )
+        btnRadarTriggerStartSpeed.text = getString(
+            R.string.radar_trigger_start_speed_btn,
+            settings.triggerStartSpeedKmh
+        )
+        updateBluetoothSummary()
+    }
+
+    private fun setupBluetoothDevices() {
+        pairedBluetoothDevices = BluetoothDeviceList.pairedDevices(this)
+        selectedBluetoothAddresses = TriggerSettings.load(this).bluetoothAddresses
+            .mapNotNull { TriggerSettings.normalizeAddress(it) }
+            .toMutableSet()
+        updateBluetoothSummary()
+    }
+
+    private fun showBluetoothDevicePicker() {
+        if (!BluetoothDeviceList.hasPermission(this)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                requestBluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                Toast.makeText(this, R.string.radar_trigger_bluetooth_permission, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        pairedBluetoothDevices = BluetoothDeviceList.pairedDevices(this)
+        if (pairedBluetoothDevices.isEmpty()) {
+            Toast.makeText(this, R.string.bluetooth_no_paired_devices, Toast.LENGTH_SHORT).show()
+            updateBluetoothSummary()
+            return
+        }
+        val labels = pairedBluetoothDevices.map { it.label }.toTypedArray()
+        val nextSelection = selectedBluetoothAddresses.toMutableSet()
+        val checked = pairedBluetoothDevices.map { device ->
+            TriggerSettings.normalizeAddress(device.address) in nextSelection
+        }.toBooleanArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.bluetooth_car_devices_title)
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val address = TriggerSettings.normalizeAddress(pairedBluetoothDevices[which].address)
+                    ?: return@setMultiChoiceItems
+                if (isChecked) nextSelection += address else nextSelection -= address
+            }
+            .setPositiveButton(R.string.bluetooth_select_done) { _, _ ->
+                selectedBluetoothAddresses = nextSelection
+                persistSelectedBluetoothDevices()
+                RadarAlertService.sync(this)
+                renderTriggerSettings()
+                renderStatus()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun persistSelectedBluetoothDevices() {
+        val existing = TriggerSettings.load(this)
+        val selectedNames = selectedBluetoothAddresses.associateWith { address ->
+            pairedBluetoothDevices.firstOrNull { device ->
+                TriggerSettings.normalizeAddress(device.address) == address
+            }?.name ?: existing.bluetoothNamesByAddress[address].orEmpty()
+        }
+        TriggerSettings.save(
+            this,
+            existing.copy(
+                bluetoothAddresses = selectedBluetoothAddresses,
+                bluetoothNamesByAddress = selectedNames
+            )
+        )
+        AutoTriggerController.sync(this, stopUnavailable = true)
+    }
+
+    private fun updateBluetoothSummary() {
+        val selectedLabels = selectedBluetoothAddresses.map { address ->
+            pairedBluetoothDevices.firstOrNull { device ->
+                TriggerSettings.normalizeAddress(device.address) == address
+            }?.label ?: address
+        }
+        tvRadarTriggerBluetoothSummary.text = when {
+            !BluetoothDeviceList.hasPermission(this) -> getString(R.string.radar_trigger_bluetooth_permission)
+            selectedLabels.isEmpty() -> getString(R.string.radar_trigger_bluetooth_none)
+            else -> getString(R.string.radar_trigger_bluetooth_selected, selectedLabels.joinToString("、"))
+        }
     }
 
     private fun setupMapProviderControls() {

@@ -29,9 +29,15 @@ class BluetoothTriggerReceiver : BroadcastReceiver() {
 
         val settings = TriggerSettings.load(context)
         val trackSettings = TrackRecordingSettingsStore.load(context)
+        val radarSettings = RadarAlertSettingsStore.load(context)
+        val normalized = TriggerSettings.normalizeAddress(address)
         val recordingBluetoothMatched = TriggerRules.shouldArmForBluetooth(settings, address)
         val trackBluetoothMatched = TrackRecordingRules.shouldArmForBluetooth(trackSettings, address)
-        if (!recordingBluetoothMatched && !trackBluetoothMatched) return
+        val radarBluetoothMatched = radarSettings.enabled &&
+            radarSettings.startMode == RadarStartMode.BLUETOOTH_AND_SPEED &&
+            normalized != null &&
+            normalized in settings.bluetoothAddresses.mapNotNull { TriggerSettings.normalizeAddress(it) }
+        if (!recordingBluetoothMatched && !trackBluetoothMatched && !radarBluetoothMatched) return
         val normalizedAddress = TriggerSettings.normalizeAddress(address)
         val savedName = normalizedAddress?.let { settings.bluetoothNamesByAddress[it] }
         val displayName = name ?: savedName
@@ -39,6 +45,10 @@ class BluetoothTriggerReceiver : BroadcastReceiver() {
         when (action) {
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
                 TriggerConnectionState.markConnected(context, address)
+                if (radarBluetoothMatched) {
+                    // 服务本身常驻等待；这里同步一次会立即重新读取蓝牙状态并开始计时。
+                    RadarAlertService.sync(context)
+                }
                 if (recordingBluetoothMatched) {
                     if (DashcamService.isRecording(context)) {
                         TriggerMonitorService.cancelDisconnectedStop(context, null)
@@ -54,6 +64,10 @@ class BluetoothTriggerReceiver : BroadcastReceiver() {
             }
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                 TriggerConnectionState.markDisconnected(context, address)
+                if (radarBluetoothMatched) {
+                    // 蓝牙一断就停雷达引擎；服务继续前台等待下次连接。
+                    RadarAlertService.sync(context)
+                }
                 val connectedSelected = TriggerConnectionState.connectedSelectedAddresses(context, settings)
                 if (recordingBluetoothMatched) {
                     if (DashcamService.isRecording(context)) {
