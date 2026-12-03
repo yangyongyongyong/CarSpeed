@@ -86,4 +86,56 @@ class AppUpdatePolicyTest {
         assertFalse(AppUpdatePolicy.digestMatches("sha256:abcd", "1234"))
         assertEquals("CarSpeed-v1.5.18-152.apk", AppUpdatePolicy.safeFileName("../dir/CarSpeed-v1.5.18-152.apk"))
     }
+
+    @Test
+    fun parse_update_plan_selects_arm64_and_matching_patch() {
+        val manifest = """
+            {
+              "versionName": "1.5.22",
+              "versionCode": 156,
+              "apkName": "CarSpeed-v1.5.22-156.apk",
+              "apkUrl": "https://github.com/yangyongyongyong/CarSpeed/releases/download/v1.5.22/CarSpeed-v1.5.22-156.apk",
+              "sha256": "sha256:univsha",
+              "size": 132000000,
+              "arm64": {
+                "apkName": "CarSpeed-v1.5.22-156-arm64.apk",
+                "apkUrl": "https://github.com/yangyongyongyong/CarSpeed/releases/download/v1.5.22/CarSpeed-v1.5.22-156-arm64.apk",
+                "sha256": "sha256:arm64sha",
+                "size": 86000000
+              },
+              "patches": [
+                {
+                  "fromVersionCode": 155,
+                  "fromSha256": "sha256:old155sha",
+                  "target": "universal",
+                  "patchName": "CarSpeed-patch-155-univ-to-156-universal.cpatch",
+                  "patchUrl": "https://github.com/yangyongyongyong/CarSpeed/releases/download/v1.5.22/CarSpeed-patch-155-univ-to-156-universal.cpatch",
+                  "patchSha256": "sha256:p1sha",
+                  "patchSize": 3200000
+                },
+                {
+                  "fromVersionCode": 155,
+                  "fromSha256": "sha256:old155sha",
+                  "target": "arm64",
+                  "patchName": "CarSpeed-patch-155-univ-to-156-arm64.cpatch",
+                  "patchUrl": "https://github.com/yangyongyongyong/CarSpeed/releases/download/v1.5.22/CarSpeed-patch-155-univ-to-156-arm64.cpatch",
+                  "patchSha256": "sha256:p2sha",
+                  "patchSize": 3100000
+                }
+              ]
+            }
+        """.trimIndent()
+        val plan = AppUpdatePolicy.parseUpdatePlan(manifest)
+        assertNotNull(plan)
+        val arm64Full = AppUpdatePolicy.selectFullAsset(plan!!, arrayOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals("CarSpeed-v1.5.22-156-arm64.apk", arm64Full.name)
+        val armeabiFull = AppUpdatePolicy.selectFullAsset(plan, arrayOf("armeabi-v7a"))
+        assertEquals("CarSpeed-v1.5.22-156.apk", armeabiFull.name)
+
+        val arm64Patch = AppUpdatePolicy.selectPatch(plan, 155, "old155sha", arrayOf("arm64-v8a"))
+        assertEquals("CarSpeed-patch-155-univ-to-156-arm64.cpatch", arm64Patch?.patchName)
+        val univPatch = AppUpdatePolicy.selectPatch(plan, 155, "old155sha", arrayOf("armeabi-v7a"))
+        assertEquals("CarSpeed-patch-155-univ-to-156-universal.cpatch", univPatch?.patchName)
+        assertNull(AppUpdatePolicy.selectPatch(plan, 155, "wrongsha", arrayOf("arm64-v8a")))
+    }
 }

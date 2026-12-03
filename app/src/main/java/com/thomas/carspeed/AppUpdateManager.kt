@@ -178,9 +178,10 @@ object AppUpdateManager {
 
     private fun runCheck(app: Context) {
         try {
-            val asset = fetchLatestAsset(app)
+            val plan = fetchLatestPlan(app)
+            val latest = plan.universal
             val installedCode = installedVersionCode(app)
-            if (!AppUpdatePolicy.isNewer(asset.versionCode, installedCode)) {
+            if (!AppUpdatePolicy.isNewer(latest.versionCode, installedCode)) {
                 clearDownloaded(app)
                 clearNotification(app)
                 setStatus(app, "已是最新版本：v${installedVersionName(app)}（构建 $installedCode）")
@@ -190,27 +191,37 @@ object AppUpdateManager {
 
             val existing = downloadedFile(app)
             val existingCode = prefs(app).getInt(KEY_DOWNLOADED_CODE, 0)
-            if (existing != null && existing.isFile && existingCode == asset.versionCode) {
-                setStatus(app, "v${asset.versionName}（构建 ${asset.versionCode}）已下载，点击安装")
-                showUpdateNotification(app, asset.versionName, asset.versionCode)
+            if (existing != null && existing.isFile && existingCode == latest.versionCode) {
+                setStatus(app, "v${latest.versionName}（构建 ${latest.versionCode}）已下载，点击安装")
+                showUpdateNotification(app, latest.versionName, latest.versionCode)
                 return
             }
 
             downloading = true
-            setStatus(app, "发现新版本 v${asset.versionName}（构建 ${asset.versionCode}），正在下载…")
-            val target = downloadAsset(app, asset)
+            var chosenAsset = AppUpdatePolicy.selectFullAsset(plan, Build.SUPPORTED_ABIS)
+            var target = tryIncrementalUpdate(app, plan, installedCode)?.let { (patchedFile, patchedAsset) ->
+                chosenAsset = patchedAsset
+                patchedFile
+            }
+            var usedIncremental = target != null
+            if (target == null) {
+                val sizeMb = String.format(Locale.US, "%.1f MB", chosenAsset.size / (1024.0 * 1024.0))
+                setStatus(app, "发现新版本 v${chosenAsset.versionName}，正在下载安装包（约 $sizeMb）…")
+                target = downloadAsset(app, chosenAsset)
+            }
             downloading = false
-            verifyDownloadedApk(app, target, asset)
+            verifyDownloadedApk(app, target, chosenAsset)
             prefs(app).edit()
                 .putString(KEY_DOWNLOADED_PATH, target.absolutePath)
-                .putInt(KEY_DOWNLOADED_CODE, asset.versionCode)
-                .putString(KEY_DOWNLOADED_NAME, asset.versionName)
-                .putString(KEY_DOWNLOADED_DIGEST, asset.digest)
+                .putInt(KEY_DOWNLOADED_CODE, chosenAsset.versionCode)
+                .putString(KEY_DOWNLOADED_NAME, chosenAsset.versionName)
+                .putString(KEY_DOWNLOADED_DIGEST, chosenAsset.digest)
                 .putLong(KEY_LAST_SUCCESS_MS, System.currentTimeMillis())
                 .apply()
             cleanupOldDownloads(app, target)
-            setStatus(app, "v${asset.versionName} 已下载完成，点击“安装新版本”确认安装")
-            showUpdateNotification(app, asset.versionName, asset.versionCode)
+            val modeText = if (usedIncremental) "增量合成完成" else "已下载完成"
+            setStatus(app, "v${chosenAsset.versionName} $modeText，点击“安装新版本”确认安装")
+            showUpdateNotification(app, chosenAsset.versionName, chosenAsset.versionCode)
         } catch (error: Throwable) {
             downloading = false
             val msg = error.message?.takeIf { it.isNotBlank() } ?: "检查更新失败"
@@ -224,11 +235,119 @@ object AppUpdateManager {
         }
     }
 
-    private fun fetchLatestAsset(app: Context): AppUpdatePolicy.Asset {
+    private fun tryIncrementalUpdate(
+        app: Context,
+        plan: AppUpdatePolicy.UpdatePlan,
+        installedCode: Int
+    ): Pair<File, AppUpdatePolicy.Asset>? {
+        if (plan.patches.isEmpty()) return null
+        val sourcePath = app.applicationInfo?.sourceDir ?: return null
+        val installedApk = File(sourcePath)
+        if (!installedApk.isFile) return null
+        val installedSha = runCatching { ApkPatchApplier.sha256File(installedApk) }.getOrNull() ?: return null
+        val patch = AppUpdatePolicy.selectPatch(plan, installedCode, installedSha, Build.SUPPORTED_ABIS) ?: return null
+
+        val dir = updateDir(app)
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        val safeApkName = AppUpdatePolicy.safeFileName(patch.targetAsset.name)
+        val targetApk = File(dir, safeApkName)
+        val partApk = File(dir, "$safeApkName.patchpart")
+        val patchFile = File(dir, patch.patchName)
+        return try {
+            val patchMb = String.format(Locale.US, "%.1f MB", patch.patchSize / (1024.0 * 1024.0))
+            setStatus(app, "发现新版本 v${patch.targetAsset.versionName}，正在下载增量补丁（约 $patchMb）…")
+            downloadBinaryToFile(
+                app = app,
+                urlString = patch.patchUrl,
+                expectedSize = patch.patchSize,
+                expectedDigest = patch.patchSha256,
+                maxBytes = AppUpdatePolicy.MAX_PATCH_BYTES,
+                outFile = patchFile,
+                label = "增量补丁"
+            )
+            setStatus(app, "正在合成 v${patch.targetAsset.versionName} 安装包…")
+            if (partApk.exists()) partApk.delete()
+            ApkPatchApplier.apply(
+                oldApk = installedApk,
+                patchFile = patchFile,
+                outApk = partApk,
+                expectedNewSha256 = patch.targetAsset.digest
+            )
+            verifyDownloadedApk(app, partApk, patch.targetAsset)
+            if (targetApk.exists() && !targetApk.delete()) {
+                throw UpdateException("无法覆盖旧的更新包")
+            }
+            if (!partApk.renameTo(targetApk)) {
+                throw UpdateException("保存合成安装包失败")
+            }
+            AppDiagnosticLog.log(app, "Update", "incremental update ok patch=${patch.patchName} bytes=${patch.patchSize}")
+            targetApk to patch.targetAsset
+        } catch (error: Throwable) {
+            AppDiagnosticLog.log(app, "Update", "incremental update fallback to full", error)
+            runCatching { partApk.delete() }
+            null
+        } finally {
+            runCatching { patchFile.delete() }
+        }
+    }
+
+    private fun downloadBinaryToFile(
+        app: Context,
+        urlString: String,
+        expectedSize: Long,
+        expectedDigest: String,
+        maxBytes: Long,
+        outFile: File,
+        label: String
+    ) {
+        if (expectedSize > maxBytes) throw UpdateException("${label}超过大小限制")
+        if (outFile.exists() && !outFile.delete()) throw UpdateException("无法清理旧的${label}缓存")
+        var connection: HttpURLConnection? = null
+        var total = 0L
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        try {
+            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "CarSpeed/${installedVersionName(app)}")
+            }
+            val code = connection.responseCode
+            if (code != 200) throw UpdateException("${label}下载失败：HTTP $code")
+            BufferedInputStream(connection.inputStream).use { input ->
+                BufferedOutputStream(FileOutputStream(outFile)).use { output ->
+                    val buffer = ByteArray(32_768)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count == -1) break
+                        total += count
+                        if (total > maxBytes) throw UpdateException("${label}大小超出限制，已中止")
+                        output.write(buffer, 0, count)
+                        sha256.update(buffer, 0, count)
+                    }
+                }
+            }
+            if (expectedSize > 0L && total != expectedSize) {
+                throw UpdateException("${label}大小不一致：期望 $expectedSize，实际 $total")
+            }
+            val actualDigest = toHex(sha256.digest())
+            if (!AppUpdatePolicy.digestMatches(expectedDigest, actualDigest)) {
+                throw UpdateException("${label} SHA-256 校验失败")
+            }
+        } catch (error: Throwable) {
+            runCatching { outFile.delete() }
+            if (error is UpdateException) throw error
+            throw UpdateException("${label}下载失败：${error.message ?: error.javaClass.simpleName}", error)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun fetchLatestPlan(app: Context): AppUpdatePolicy.UpdatePlan {
         var primaryError: UpdateException? = null
         try {
             val body = httpGetText(app, AppUpdatePolicy.GITHUB_MANIFEST_URL, "application/json")
-            val parsed = AppUpdatePolicy.parseUpdateManifest(body)
+            val parsed = AppUpdatePolicy.parseUpdatePlan(body)
             if (parsed != null) return parsed
             primaryError = UpdateException("update.json 格式或版本号无效")
         } catch (error: UpdateException) {
@@ -238,7 +357,7 @@ object AppUpdateManager {
         try {
             val apiBody = httpGetText(app, AppUpdatePolicy.GITHUB_API_LATEST_URL, "application/vnd.github+json")
             val parsed = AppUpdatePolicy.parseGithubReleaseApi(apiBody)
-            if (parsed != null) return parsed
+            if (parsed != null) return AppUpdatePolicy.UpdatePlan(universal = parsed)
         } catch (_: UpdateException) {
             // 保留主清单的错误提示即可
         }

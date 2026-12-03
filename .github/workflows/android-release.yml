@@ -48,7 +48,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq
+          sudo apt-get install -y jq python3
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" \
@@ -96,7 +96,7 @@ jobs:
           chmod 600 "${KEYSTORE_PATH}"
           echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
 
-      - name: Build signed release APK
+      - name: Build signed universal & arm64 APKs + incremental patches
         id: build
         env:
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -104,59 +104,68 @@ jobs:
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
           EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
           AMAP_API_KEY: ${{ secrets.AMAP_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -z "${ANDROID_KEYSTORE_PASS:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ]; then
             echo "Missing ANDROID_KEYSTORE_PASS or ANDROID_KEY_ALIAS secret" >&2
             exit 1
           fi
-          ./gradlew :app:assembleRelease -x lint --console=plain
-          RAW_APK="app/build/outputs/apk/release/app-release.apk"
-          test -f "${RAW_APK}"
-          APK_NAME="CarSpeed-v${VERSION_NAME}-${VERSION_CODE}.apk"
           OUT_DIR="${RUNNER_TEMP}/release-assets"
           mkdir -p "${OUT_DIR}"
-          APK="${OUT_DIR}/${APK_NAME}"
-          cp "${RAW_APK}" "${APK}"
-
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
-          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${APK}" \
-            | tee "${RUNNER_TEMP}/signature.txt"
-          SIGNER="$(sed -n 's/^.*certificate SHA-256 digest: //p' "${RUNNER_TEMP}/signature.txt" \
-            | head -1 | tr -d ':' | tr 'A-F' 'a-f')"
-          EXPECTED="$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d ':' | tr 'A-F' 'a-f')"
-          if [ -n "${EXPECTED}" ] && [ "${SIGNER}" != "${EXPECTED}" ]; then
-            echo "Signer mismatch: expected ${EXPECTED_CERT_SHA256}, got ${SIGNER}" >&2
-            exit 1
-          fi
 
-          CHECKSUM="${OUT_DIR}/${APK_NAME}.sha256"
-          (cd "${OUT_DIR}" && sha256sum "${APK_NAME}") > "${CHECKSUM}"
-          SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
-          APK_SIZE="$(stat -c '%s' "${APK}")"
-          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${APK_NAME}"
-          UPDATE_MANIFEST="${OUT_DIR}/update.json"
-          jq -n \
-            --arg versionName "${VERSION_NAME}" \
-            --argjson versionCode "${VERSION_CODE}" \
-            --arg apkName "${APK_NAME}" \
-            --arg apkUrl "${APK_URL}" \
-            --arg sha256 "sha256:${SHA256}" \
-            --argjson size "${APK_SIZE}" \
-            '{versionName:$versionName,versionCode:$versionCode,apkName:$apkName,apkUrl:$apkUrl,sha256:$sha256,size:$size}' \
-            > "${UPDATE_MANIFEST}"
+          verify_and_stage() {
+            local raw_apk="$1"
+            local out_name="$2"
+            test -f "${raw_apk}"
+            local dst="${OUT_DIR}/${out_name}"
+            cp "${raw_apk}" "${dst}"
+            "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${dst}" \
+              | tee "${RUNNER_TEMP}/signature.txt"
+            local signer
+            signer="$(sed -n 's/^.*certificate SHA-256 digest: //p' "${RUNNER_TEMP}/signature.txt" \
+              | head -1 | tr -d ':' | tr 'A-F' 'a-f')"
+            local expected
+            expected="$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d ':' | tr 'A-F' 'a-f')"
+            if [ -n "${expected}" ] && [ "${signer}" != "${expected}" ]; then
+              echo "Signer mismatch for ${out_name}: expected ${EXPECTED_CERT_SHA256}, got ${signer}" >&2
+              exit 1
+            fi
+            (cd "${OUT_DIR}" && sha256sum "${out_name}") > "${OUT_DIR}/${out_name}.sha256"
+            echo "${signer}"
+          }
+
+          # 1. Universal APK (arm64-v8a + armeabi-v7a)
+          ./gradlew :app:assembleRelease -x lint --console=plain
+          UNIV_NAME="CarSpeed-v${VERSION_NAME}-${VERSION_CODE}.apk"
+          SIGNER="$(verify_and_stage "app/build/outputs/apk/release/app-release.apk" "${UNIV_NAME}")"
+          UNIV_SHA256="$(sha256sum "${OUT_DIR}/${UNIV_NAME}" | awk '{print $1}')"
+
+          # 2. arm64-v8a-only APK (~82 MB, smaller full fallback)
+          ./gradlew :app:assembleRelease -x lint -PtargetAbis=arm64-v8a --console=plain
+          ARM64_NAME="CarSpeed-v${VERSION_NAME}-${VERSION_CODE}-arm64.apk"
+          verify_and_stage "app/build/outputs/apk/release/app-release.apk" "${ARM64_NAME}" >/dev/null
+          ARM64_SHA256="$(sha256sum "${OUT_DIR}/${ARM64_NAME}" | awk '{print $1}')"
+
+          # 3. Incremental .cpatch files against up to 3 recent releases + update.json
+          python3 scripts/generate_release_patches.py \
+            "${GITHUB_REPOSITORY}" \
+            "${RELEASE_TAG}" \
+            "${VERSION_NAME}" \
+            "${VERSION_CODE}" \
+            "${OUT_DIR}" \
+            "${RUNNER_TEMP}/prior-apks"
 
           RELEASE_NOTES="${RUNNER_TEMP}/release-notes.md"
           {
             printf '## CarSpeed v%s（构建 %s）\n\n' "${VERSION_NAME}" "${VERSION_CODE}"
-            printf -- '- 安装包：`%s`\n' "${APK_NAME}"
-            printf -- '- SHA-256：`%s`\n' "${SHA256}"
+            printf -- '- 通用安装包：`%s`（SHA-256：`%s`）\n' "${UNIV_NAME}" "${UNIV_SHA256}"
+            printf -- '- ARM64 精简包：`%s`（SHA-256：`%s`）\n' "${ARM64_NAME}" "${ARM64_SHA256}"
             printf -- '- 签名证书 SHA-256：`%s`\n' "${SIGNER}"
-            printf -- '- 支持 App 内“状态检查 -> 应用版本与自动更新”自动检查与升级（升级保留本地配置与历史记录）。\n'
+            printf -- '- 支持 App 内“状态检查 -> 应用版本与自动更新”增量更新（优先下载数 MB `.cpatch` 差量补丁，自动回退全量包，升级保留本地配置与历史记录）。\n'
           } > "${RELEASE_NOTES}"
 
-          echo "apk=${APK}" >> "$GITHUB_OUTPUT"
-          echo "checksum=${CHECKSUM}" >> "$GITHUB_OUTPUT"
-          echo "update_manifest=${UPDATE_MANIFEST}" >> "$GITHUB_OUTPUT"
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
           echo "release_notes=${RELEASE_NOTES}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
@@ -169,6 +178,4 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            ${{ steps.build.outputs.apk }}
-            ${{ steps.build.outputs.checksum }}
-            ${{ steps.build.outputs.update_manifest }}
+            ${{ steps.build.outputs.out_dir }}/*

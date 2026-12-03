@@ -10,6 +10,7 @@ internal object AppUpdatePolicy {
     const val GITHUB_REPO = "CarSpeed"
     const val CHECK_INTERVAL_MS = 60L * 60L * 1000L
     const val MAX_APK_BYTES = 300L * 1024L * 1024L
+    const val MAX_PATCH_BYTES = 80L * 1024L * 1024L
     const val GITHUB_MANIFEST_URL =
         "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest/download/update.json"
     const val GITHUB_API_LATEST_URL =
@@ -18,8 +19,11 @@ internal object AppUpdatePolicy {
         "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/"
 
     private val VERSIONED_APK: Pattern = Pattern.compile(
-        "^CarSpeed-v(.+)-(\\d+)\\.apk$",
+        "^CarSpeed-v(.+)-(\\d+)(?:-arm64)?\\.apk$",
         Pattern.CASE_INSENSITIVE
+    )
+    private val PATCH_FILE: Pattern = Pattern.compile(
+        "^[A-Za-z0-9._-]+\\.cpatch$"
     )
 
     data class Asset(
@@ -30,6 +34,23 @@ internal object AppUpdatePolicy {
         val digest: String,
         val size: Long,
         val notes: String = ""
+    )
+
+    data class PatchAsset(
+        val fromVersionCode: Int,
+        val fromSha256: String,
+        val target: String,
+        val patchName: String,
+        val patchUrl: String,
+        val patchSha256: String,
+        val patchSize: Long,
+        val targetAsset: Asset
+    )
+
+    data class UpdatePlan(
+        val universal: Asset,
+        val arm64: Asset? = null,
+        val patches: List<PatchAsset> = emptyList()
     )
 
     fun parseAsset(
@@ -57,9 +78,11 @@ internal object AppUpdatePolicy {
         )
     }
 
-    fun parseUpdateManifest(body: String): Asset? {
+    fun parseUpdateManifest(body: String): Asset? = parseUpdatePlan(body)?.universal
+
+    fun parseUpdatePlan(body: String): UpdatePlan? {
         val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        val asset = parseAsset(
+        val universal = parseAsset(
             name = json.optString("apkName", ""),
             downloadUrl = json.optString("apkUrl", ""),
             digest = json.optString("sha256", ""),
@@ -68,10 +91,88 @@ internal object AppUpdatePolicy {
         ) ?: return null
         val manifestVersion = json.optString("versionName", "").trim()
         val manifestCode = json.optInt("versionCode", 0)
-        if (manifestVersion != asset.versionName || manifestCode != asset.versionCode) {
+        if (manifestVersion != universal.versionName || manifestCode != universal.versionCode) {
             return null
         }
-        return asset.takeIf { isAllowedAssetLocation(it) }
+        if (!isAllowedAssetLocation(universal)) return null
+
+        val arm64Obj = json.optJSONObject("arm64")
+        val arm64 = arm64Obj?.let { obj ->
+            parseAsset(
+                name = obj.optString("apkName", ""),
+                downloadUrl = obj.optString("apkUrl", ""),
+                digest = obj.optString("sha256", ""),
+                size = obj.optLong("size", 0L),
+                notes = universal.notes
+            )?.takeIf {
+                it.versionName == universal.versionName &&
+                    it.versionCode == universal.versionCode &&
+                    isAllowedAssetLocation(it)
+            }
+        }
+
+        val patchesArray = json.optJSONArray("patches")
+        val patches = buildList {
+            if (patchesArray != null) {
+                for (i in 0 until patchesArray.length()) {
+                    val obj = patchesArray.optJSONObject(i) ?: continue
+                    val target = obj.optString("target", "universal").trim().lowercase(Locale.ROOT)
+                    val targetAsset = when (target) {
+                        "arm64" -> arm64 ?: continue
+                        "universal" -> universal
+                        else -> continue
+                    }
+                    val fromCode = obj.optInt("fromVersionCode", 0)
+                    val fromSha = obj.optString("fromSha256", "").trim()
+                    val patchName = obj.optString("patchName", "").trim()
+                    val patchUrl = obj.optString("patchUrl", "").trim()
+                    val patchSha = obj.optString("patchSha256", "").trim()
+                    val patchSize = obj.optLong("patchSize", 0L)
+                    if (fromCode <= 0 || fromSha.isEmpty() || patchName.isEmpty() ||
+                        patchUrl.isEmpty() || patchSha.isEmpty() || patchSize <= 0L ||
+                        patchSize > MAX_PATCH_BYTES
+                    ) {
+                        continue
+                    }
+                    val patch = PatchAsset(
+                        fromVersionCode = fromCode,
+                        fromSha256 = fromSha,
+                        target = target,
+                        patchName = patchName,
+                        patchUrl = patchUrl,
+                        patchSha256 = patchSha,
+                        patchSize = patchSize,
+                        targetAsset = targetAsset
+                    )
+                    if (isAllowedPatchLocation(patch)) add(patch)
+                }
+            }
+        }
+        return UpdatePlan(universal = universal, arm64 = arm64, patches = patches)
+    }
+
+    fun selectFullAsset(plan: UpdatePlan, supportedAbis: Array<String>): Asset {
+        val prefersArm64 = supportedAbis.any { it.equals("arm64-v8a", ignoreCase = true) }
+        return if (prefersArm64 && plan.arm64 != null) plan.arm64 else plan.universal
+    }
+
+    fun selectPatch(
+        plan: UpdatePlan,
+        installedVersionCode: Int,
+        installedApkSha256: String?,
+        supportedAbis: Array<String>
+    ): PatchAsset? {
+        if (installedApkSha256.isNullOrBlank()) return null
+        val prefersArm64 = supportedAbis.any { it.equals("arm64-v8a", ignoreCase = true) }
+        val matching = plan.patches.filter { patch ->
+            patch.fromVersionCode == installedVersionCode &&
+                digestMatches(patch.fromSha256, installedApkSha256)
+        }
+        if (matching.isEmpty()) return null
+        if (prefersArm64) {
+            matching.firstOrNull { it.target == "arm64" }?.let { return it }
+        }
+        return matching.firstOrNull { it.target == "universal" } ?: matching.firstOrNull()
     }
 
     fun parseGithubReleaseApi(body: String): Asset? {
@@ -100,6 +201,13 @@ internal object AppUpdatePolicy {
         if (asset == null) return false
         val expectedGithub = "${GITHUB_APK_PREFIX}v${asset.versionName}/${asset.name}"
         return asset.downloadUrl == expectedGithub
+    }
+
+    fun isAllowedPatchLocation(patch: PatchAsset?): Boolean {
+        if (patch == null) return false
+        if (!PATCH_FILE.matcher(patch.patchName).matches()) return false
+        val expectedGithub = "${GITHUB_APK_PREFIX}v${patch.targetAsset.versionName}/${patch.patchName}"
+        return patch.patchUrl == expectedGithub
     }
 
     fun isAllowedManifestUrl(url: String?): Boolean {
