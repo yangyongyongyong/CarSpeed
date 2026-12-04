@@ -61,7 +61,8 @@ class SettingsActivity : AppCompatActivity() {
         val loopGb = getSharedPreferences(MainActivity.PREF_NAME, MODE_PRIVATE)
             .getInt(DashcamSettings.PREF_LOOP_STORAGE_GB, DashcamSettings.DEFAULT_LOOP_STORAGE_GB)
             .coerceIn(DashcamSettings.MIN_LOOP_STORAGE_GB, DashcamSettings.MAX_LOOP_STORAGE_GB)
-        tvRecordingSummary.text = "${mode.label} · 循环 ${loopGb} GB"
+        val speakerSuffix = if (AudioOutputSettings.isForceSpeakerEnabled(this)) " · 强制手机扬声器" else ""
+        tvRecordingSummary.text = "${mode.label} · 循环 ${loopGb} GB$speakerSuffix"
 
         val triggers = TriggerSettings.load(this)
         tvTriggersSummary.text = when {

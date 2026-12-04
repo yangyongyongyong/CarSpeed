@@ -42,6 +42,7 @@ class DashcamSettingsActivity : AppCompatActivity() {
     private lateinit var tvParkingStopLabel: TextView
     private lateinit var sbParkingStopMinutes: SeekBar
     private lateinit var cbRecordAudio: CheckBox
+    private lateinit var cbForceSpeakerAudio: CheckBox
     private lateinit var cbCueSounds: CheckBox
     private lateinit var tvCueVolumeLabel: TextView
     private lateinit var sbCueVolume: SeekBar
@@ -127,6 +128,7 @@ class DashcamSettingsActivity : AppCompatActivity() {
         tvParkingStopLabel = findViewById(R.id.tvParkingStopLabel)
         sbParkingStopMinutes = findViewById(R.id.sbParkingStopMinutes)
         cbRecordAudio = findViewById(R.id.cbRecordAudio)
+        cbForceSpeakerAudio = findViewById(R.id.cbForceSpeakerAudio)
         cbCueSounds = findViewById(R.id.cbCueSounds)
         tvCueVolumeLabel = findViewById(R.id.tvCueVolumeLabel)
         sbCueVolume = findViewById(R.id.sbCueVolume)
@@ -195,6 +197,7 @@ class DashcamSettingsActivity : AppCompatActivity() {
     private fun setupCheckBoxes() {
         listOf(
             cbRecordAudio,
+            cbForceSpeakerAudio,
             cbCueSounds,
             cbVoicePhoto,
             cbAutoStartRecording,
@@ -241,6 +244,20 @@ class DashcamSettingsActivity : AppCompatActivity() {
                 }
                 persistSettings()
                 refreshDashcamIfRunning()
+                if (box == cbForceSpeakerAudio && box.isChecked) {
+                    Toast.makeText(
+                        this,
+                        R.string.force_speaker_audio_enabled_toast,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (cbCueSounds.isChecked && sbCueVolume.progress > 0) {
+                        cbForceSpeakerAudio.postDelayed({
+                            if (!isFinishing && !isDestroyed && cbForceSpeakerAudio.isChecked) {
+                                PhotoShutterSound.play(this@DashcamSettingsActivity)
+                            }
+                        }, 120L)
+                    }
+                }
             }
         }
     }
@@ -582,6 +599,7 @@ class DashcamSettingsActivity : AppCompatActivity() {
         val settings = DashcamSettings.load(this)
         val triggerSettings = TriggerSettings.load(this)
         cbRecordAudio.isChecked = settings.recordAudio
+        cbForceSpeakerAudio.isChecked = AudioOutputSettings.isForceSpeakerEnabled(this)
         cbCueSounds.isChecked = settings.cueSoundsEnabled
         cbWatermarkTime.isChecked = settings.showTime
         cbWatermarkSpeed.isChecked = settings.showSpeed
@@ -696,6 +714,7 @@ class DashcamSettingsActivity : AppCompatActivity() {
             .putBoolean(DashcamSettings.PREF_AUTO_START_RECORDING, cbAutoStartRecording.isChecked)
             .putBoolean(DashcamSettings.PREF_PARKING_STOP_ENABLED, cbParkingStop.isChecked)
             .commit()
+        AudioOutputSettings.save(this, cbForceSpeakerAudio.isChecked)
         TriggerSettings.save(
             this,
             AutoTriggerSettings(

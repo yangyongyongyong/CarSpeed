@@ -2,8 +2,8 @@ package com.thomas.carspeed
 
 import android.content.Context
 import android.media.AudioManager
-import android.util.Log
 import android.media.ToneGenerator
+import android.util.Log
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -740,7 +740,7 @@ object RadarAlertController {
             if (ttsReady) {
                 val activeTts = tts ?: return@TextToSpeech
                 activeTts.language = Locale.CHINA
-                activeTts.setAudioAttributes(AppPlaybackDuck.speechAttributes())
+                activeTts.setAudioAttributes(AppPlaybackDuck.speechAttributes(context))
                 activeTts.setSpeechRate(settings.speechRate)
                 activeTts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -1382,7 +1382,7 @@ object RadarAlertController {
 
     private fun playAlertTone() {
         val ducked = appContext?.let { AppPlaybackDuck.acquire(it) }
-        val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+        val tone = appContext?.let(AppPlaybackDuck::newToneGenerator)
         if (tone == null) {
             ducked?.release()
             return
@@ -1398,15 +1398,24 @@ object RadarAlertController {
 
     private fun speakNow(text: String) {
         val utteranceId = "radar-${System.currentTimeMillis()}"
+        holdForSpeech(utteranceId)
+        val context = appContext
+        if (context != null) {
+            runCatching { tts?.setAudioAttributes(AppPlaybackDuck.speechAttributes(context)) }
+        }
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
-            putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC.toString())
+            putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AppPlaybackDuck.preferredSpeechStream().toString())
             putString(TextToSpeech.Engine.KEY_PARAM_VOLUME, "1.0")
         }
         AppSpeechGuard.markSpeechStarted()
         AMapNavi.setTtsPlaying(true)
-        holdForSpeech(utteranceId)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            ?: TextToSpeech.ERROR
+        if (result == TextToSpeech.ERROR) {
+            AMapNavi.setTtsPlaying(false)
+            finishSpeech(utteranceId)
+        }
     }
 
     private val speechDucks = mutableMapOf<String, DuckToken>()
@@ -1425,7 +1434,7 @@ object RadarAlertController {
 
     private fun playPassTone() {
         val ducked = appContext?.let { AppPlaybackDuck.acquire(it) }
-        val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+        val tone = appContext?.let(AppPlaybackDuck::newToneGenerator)
         if (tone == null) {
             ducked?.release()
             return

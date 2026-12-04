@@ -87,6 +87,11 @@ internal object PhotoShutterSound {
             ducked.release()
             return
         }
+        if (AudioOutputRouter.isSpeakerRouteActive()) {
+            runCatching {
+                AudioOutputRouter.speakerOutputDevice(context)?.let(track::setPreferredDevice)
+            }
+        }
         track.play()
         val durationMs = pcm.size * 1_000L / SAMPLE_RATE + 80L
         mainHandler.postDelayed({

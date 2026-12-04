@@ -280,6 +280,10 @@
     <string name="settings_group_system_subtitle">版本更新、日志上报、崩溃记录与系统权限</string>
     <string name="home_action_settings_center">设置中心</string>
     <string name="dashcam_settings_intro">按任务分组：录像规格、自动启停、车牌识别和声音字幕。点每组标题可收起。</string>
+    <string name="settings_audio_output_title">声音输出</string>
+    <string name="force_speaker_audio_toggle">强制使用手机扬声器播放（连接车载蓝牙时）</string>
+    <string name="force_speaker_audio_helper">车机正在播放自身媒体、手机占用不了蓝牙通道时开启。雷达播报、提示音和语音反馈会改从手机扬声器播放，每次播放结束后自动恢复原音频路由。</string>
+    <string name="force_speaker_audio_enabled_toast">已开启：CarSpeed 的声音将从手机扬声器播放</string>
     <string name="settings_section_video">录像规格与存储</string>
     <string name="settings_section_trigger">自动触发与停止</string>
     <string name="settings_section_plate_recognition">车牌识别实验</string>
